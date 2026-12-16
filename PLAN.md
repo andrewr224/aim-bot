@@ -283,3 +283,15 @@ README steps:
 ## 12. Open items (ask the user only if they block progress)
 
 - None at the moment.
+
+## 13. Ideas for later versions
+
+Not planned in detail yet; notes for after milestone 10.
+
+- **More than one deck.** Let the bot add to several decks, not just `Spanish`.
+- **Detect the word's language.** With several decks (and languages), work out which language a word is in, to pick the deck and the translation direction.
+- **Audio on or off.** Make the pronunciation step configurable per deck.
+- **Pictures on or off.** Make the picture step configurable per deck.
+- **Settings from the deck itself.** The note type of the deck's first card could decide the above, for example whether it has a picture or pronunciation field.
+- **"Load more pictures" button.** Fetch the next 4 candidates when none of the first ones fits.
+- **Hear the audio before adding.** Send the Forvo recording to Telegram so it can be checked along with the picture.
