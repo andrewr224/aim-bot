@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 ARTICLES = ("el", "la", "los", "las", "un", "una", "unos", "unas", "lo")
@@ -54,3 +55,10 @@ def parse_entry(text: str) -> Entry:
         raise ParseError("I couldn't find a Spanish word.\n\n" + HELP_TEXT)
 
     return Entry(word=spanish, terms=terms, english=english_text or None)
+
+
+def slugify(text: str, max_len: int = 40) -> str:
+    """ASCII file-name part: 'la alacena' -> 'la-alacena', 'año' -> 'ano'."""
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
+    return slug[:max_len].rstrip("-") or "word"

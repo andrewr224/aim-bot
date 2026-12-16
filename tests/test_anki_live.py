@@ -48,3 +48,36 @@ async def test_text_only_note():
         finally:
             if not os.environ.get("ANKI_LIVE_KEEP"):
                 await anki.delete_notes([note_id])
+
+
+async def test_note_with_picture():
+    import io
+
+    from PIL import Image
+
+    from anki_bot.bot import PendingJob, add_to_anki
+    from anki_bot.images import compress
+    from anki_bot.parser import parse_entry
+
+    settings = Settings.from_env()
+    buf = io.BytesIO()
+    Image.new("RGB", (1200, 800), "orange").save(buf, "PNG")
+    picture = compress(buf.getvalue(), settings.image_max_side, settings.image_keep_max_kb)
+
+    job = PendingJob(
+        id=f"{int(time.time()) % 10**8:08d}", entry=parse_entry(f"la prueba {time.time()}"),
+        translation="test", candidates=[], problems=[], chat_id=0, message_id=0,
+    )
+    note_id = await add_to_anki(settings, job, picture)
+    async with AnkiClient(settings.anki_connect_url) as anki:
+        info = (await anki.notes_info([note_id]))[0]
+        value = info["fields"][settings.field_picture]["value"]
+        name = value.split('"')[1]
+        try:
+            assert name.startswith("pic_prueba-") and name.endswith(f"_{job.id}.jpg")
+            assert value == f'<img src="{name}">'
+            assert await anki.invoke("retrieveMediaFile", filename=name), "picture missing from media"
+        finally:
+            if not os.environ.get("ANKI_LIVE_KEEP"):
+                await anki.delete_notes([note_id])
+                await anki.invoke("deleteMediaFile", filename=name)

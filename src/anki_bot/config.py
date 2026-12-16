@@ -25,7 +25,7 @@ class Settings:
     deepl_api_key: str | None
     forvo_api_key: str | None
     forvo_preferred_country: str
-    pexels_api_key: str | None
+    pexafy_api_key: str | None
     pixabay_api_key: str | None
     anki_connect_url: str
     anki_deck: str
@@ -81,7 +81,7 @@ class Settings:
             deepl_api_key=opt("DEEPL_API_KEY"),
             forvo_api_key=opt("FORVO_API_KEY"),
             forvo_preferred_country=get("FORVO_PREFERRED_COUNTRY", "Argentina"),
-            pexels_api_key=opt("PEXELS_API_KEY"),
+            pexafy_api_key=opt("PEXAFY_API_KEY"),
             pixabay_api_key=opt("PIXABAY_API_KEY"),
             anki_connect_url=get("ANKI_CONNECT_URL", "http://127.0.0.1:8765"),
             anki_deck=get("ANKI_DECK", "Spanish"),

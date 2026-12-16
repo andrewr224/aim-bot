@@ -1,6 +1,6 @@
 import pytest
 
-from anki_bot.parser import Entry, ParseError, Term, lookup_form, parse_entry
+from anki_bot.parser import Entry, ParseError, Term, lookup_form, parse_entry, slugify
 
 
 def test_single_word():
@@ -83,3 +83,11 @@ def test_empty_spanish_is_rejected(text):
 )
 def test_lookup_form(term, expected):
     assert lookup_form(term) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "slug"),
+    [("alacena", "alacena"), ("echar de menos", "echar-de-menos"), ("año", "ano"), ("¿qué?", "que"), ("¡!", "word")],
+)
+def test_slugify(text, slug):
+    assert slugify(text) == slug

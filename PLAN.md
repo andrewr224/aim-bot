@@ -26,7 +26,7 @@ Personal, single-user, non-commercial use.
 | Telegram | `python-telegram-bot` v21+, long polling (no webhook, no open ports). Only answers `ALLOWED_USER_ID`. |
 | Translation | DeepL API Free, through the official `deepl` Python package. ES → EN-US. |
 | Pronunciation | Forvo API (paid Non-Profit plan). Argentine speaker first, then the highest-rated recording. **No text-to-speech fallback.** If there is no recording, leave the audio out and say so in the summary. |
-| Images | Pexels API first, Pixabay API to fill up to 4 if needed. Search with the **English** translation. |
+| Images | Pexafy API first (Pexels stopped issuing API keys), Pixabay API to fill up to 4 if needed. Search with the **English** translation. |
 | Anki | AnkiConnect add-on (code `2055492159`), default `http://127.0.0.1:8765` |
 | Deck / note type | Deck `Spanish`, note type `Picture Words` |
 | Fields filled | `Word`, `Translation`, `Pronunciation`, `Picture` |
@@ -61,7 +61,7 @@ Telegram msg ─▶ parse ─▶ store job (SQLite, state=RECEIVED)
                  │
                  ├─▶ translation: user's English, or DeepL for each term
                  ├─▶ Forvo: one mp3 per term (or one for the whole phrase)
-                 ├─▶ images: Pexels/Pixabay, English query, 4 candidates
+                 ├─▶ images: Pexafy/Pixabay, English query, 4 candidates
                  │
                  ▼
      duplicate check (if Anki is reachable)
@@ -100,7 +100,7 @@ Do translation, Forvo and image search at the same time (`asyncio.gather`). None
 
 ### 4.3 Images
 - Query: the English translation (the first entry if there are several), or the Spanish lookup form if the translation is missing.
-- **Pexels:** `GET https://api.pexels.com/v1/search?query=…&per_page=4&orientation=landscape` with the header `Authorization: <PEXELS_API_KEY>`. Use `photo.src.medium` (about 350 px tall). **VERIFY** the field names.
+- **Pexafy:** `GET https://api.pexafy.com/api/v1/search/photos?q=…&per_page=4&orientation=landscape` with the header `x-api-key: <PEXAFY_API_KEY>`. Results are in `data`; use `data[].urls.small` (400 px wide). Free plan: 5,000 requests/month, 20/minute. It has no safe-search option. Verified against docs.pexafy.com on 2026-12-16.
 - **Pixabay** (fills the remaining slots): `GET https://pixabay.com/api/?key=…&q=…&image_type=photo&safesearch=true&per_page=3`. Use `webformatURL` (up to 640 px). **VERIFY**.
 - Download the candidates into memory or a temp folder, then send them with `send_media_group`, captioned 1–4. Because an album cannot carry buttons, follow it with a message that has the inline keyboard `[1] [2] [3] [4] [Skip]`.
 - If there are no image results, send only the keyboard with `[Skip → add without picture]`.
@@ -178,7 +178,7 @@ ALLOWED_USER_ID=
 DEEPL_API_KEY=
 FORVO_API_KEY=
 FORVO_PREFERRED_COUNTRY=Argentina
-PEXELS_API_KEY=
+PEXAFY_API_KEY=
 PIXABAY_API_KEY=
 ANKI_CONNECT_URL=http://127.0.0.1:8765
 ANKI_DECK=Spanish
@@ -252,7 +252,7 @@ WantedBy=default.target
 README steps:
 1. Install the AnkiConnect add-on (code `2055492159`) and restart Anki.
 2. Create a bot with @BotFather and get your user ID (for example from @userinfobot).
-3. Get the API keys: DeepL API Free, Forvo (Non-Profit plan), Pexels, Pixabay.
+3. Get the API keys: DeepL API Free, Forvo (Non-Profit plan), Pexafy, Pixabay.
 4. Copy `.env.example` to `.env` and fill it in.
 5. Build the image: `podman build -t anki-bot .`
 6. Test it in the foreground: `podman run --rm --network=host --env-file .env -v anki-bot-data:/data anki-bot`
