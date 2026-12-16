@@ -1,0 +1,45 @@
+from types import SimpleNamespace
+
+import pytest
+from telegram.ext import ApplicationHandlerStop
+
+from anki_bot.bot import format_entry, guard
+from anki_bot.config import Settings
+from anki_bot.parser import parse_entry
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def ctx():
+    return SimpleNamespace(bot_data={"settings": Settings.from_env({"ALLOWED_USER_ID": "42"})})
+
+
+def update_from(user_id):
+    user = SimpleNamespace(id=user_id, username="x") if user_id is not None else None
+    return SimpleNamespace(effective_user=user)
+
+
+async def test_guard_lets_allowed_user_through():
+    await guard(update_from(42), ctx())
+
+
+@pytest.mark.parametrize("user_id", [7, None])
+async def test_guard_stops_everyone_else(user_id):
+    with pytest.raises(ApplicationHandlerStop):
+        await guard(update_from(user_id), ctx())
+
+
+def test_format_entry_escapes_html():
+    text = format_entry(parse_entry("la <b>casa</b> = house & home"))
+    assert "&lt;b&gt;casa&lt;/b&gt;" in text
+    assert "house &amp; home" in text
+    assert "lookup <i>&lt;b&gt;casa&lt;/b&gt;</i>" in text
+
+
+def test_format_entry_without_english():
+    assert "DeepL will translate" in format_entry(parse_entry("gato"))
