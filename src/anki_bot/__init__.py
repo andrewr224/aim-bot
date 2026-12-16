@@ -1,0 +1,1 @@
+"""Spanish → Anki Telegram bot."""
