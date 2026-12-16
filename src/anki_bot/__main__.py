@@ -15,6 +15,8 @@ def main() -> int:
     )
     # httpx logs every request URL at INFO, and Telegram URLs contain the bot token.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # The DeepL SDK logs two lines per request at INFO; translate.py logs the result.
+    logging.getLogger("deepl").setLevel(logging.WARNING)
 
     try:
         settings = Settings.from_env()

@@ -35,11 +35,11 @@ async def test_guard_stops_everyone_else(user_id):
 
 
 def test_format_entry_escapes_html():
-    text = format_entry(parse_entry("la <b>casa</b> = house & home"))
+    text = format_entry(parse_entry("la <b>casa</b>"), "house & home", "you")
     assert "&lt;b&gt;casa&lt;/b&gt;" in text
-    assert "house &amp; home" in text
+    assert "house &amp; home <i>(you)</i>" in text
     assert "lookup <i>&lt;b&gt;casa&lt;/b&gt;</i>" in text
 
 
-def test_format_entry_without_english():
-    assert "DeepL will translate" in format_entry(parse_entry("gato"))
+def test_format_entry_shows_source():
+    assert "cat <i>(DeepL)</i>" in format_entry(parse_entry("gato"), "cat", "DeepL")
