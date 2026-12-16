@@ -28,7 +28,7 @@ Personal, single-user, non-commercial use.
 | Pronunciation | Forvo API (paid Non-Profit plan). Argentine speaker first, then the highest-rated recording. **No text-to-speech fallback.** If there is no recording, leave the audio out and say so in the summary. |
 | Images | Pexels API first, Pixabay API to fill up to 4 if needed. Search with the **English** translation. |
 | Anki | AnkiConnect add-on (code `2055492159`), default `http://127.0.0.1:8765` |
-| Deck / note type | Deck `Spanish`, note type `Picture Word` |
+| Deck / note type | Deck `Spanish`, note type `Picture Words` |
 | Fields filled | `Word`, `Translation`, `Pronunciation`, `Picture` |
 | Field left alone | `Gender, Personal Connection, Extra Info (Back side)`: never written to in this version. |
 | Approval | Tapping a picture, or **Skip**, is the approval to add the note. There is no other confirmation step. |
@@ -111,7 +111,7 @@ Do translation, Forvo and image search at the same time (`asyncio.gather`). None
 - `Picture` field = `<img src="pic_….jpg">`, or an empty string if the user skipped.
 
 ### 4.4 Duplicate check
-- Build the query for each lookup form: `deck:"Spanish" note:"Picture Word" "Word:*<lookup form>*"`, using AnkiConnect `findNotes`. Escape `*`, `_`, `"` and `:` in the term.
+- Build the query for each lookup form: `deck:"Spanish" note:"Picture Words" "Word:*<lookup form>*"`, using AnkiConnect `findNotes`. Escape `*`, `_`, `"` and `:` in the term.
 - If anything matches, show the existing `Word`/`Translation` (from `notesInfo`) with the buttons **Add anyway** / **Cancel**.
 - If Anki is not reachable at intake, skip the check for now and repeat it just before the queued add. If the note turns out to be a duplicate at that point, ask again instead of adding.
 - Also call `addNote` with `options.allowDuplicate=false` and `duplicateScope="deck"`. If the user chose Add anyway, set it to `true`.
@@ -119,7 +119,7 @@ Do translation, Forvo and image search at the same time (`asyncio.gather`). None
 ### 4.5 Adding to Anki
 - AnkiConnect `version: 6`. Call `storeMediaFile` with `{filename, data: base64}` for each file. Then call `addNote`:
   ```json
-  {"deckName": "Spanish", "modelName": "Picture Word",
+  {"deckName": "Spanish", "modelName": "Picture Words",
    "fields": {"Word": "...", "Translation": "...", "Pronunciation": "[sound:...]", "Picture": "<img src=...>"},
    "options": {"allowDuplicate": false, "duplicateScope": "deck"},
    "tags": ["telegram-bot"]}
@@ -182,7 +182,7 @@ PEXELS_API_KEY=
 PIXABAY_API_KEY=
 ANKI_CONNECT_URL=http://127.0.0.1:8765
 ANKI_DECK=Spanish
-ANKI_NOTE_TYPE=Picture Word
+ANKI_NOTE_TYPE=Picture Words
 FIELD_WORD=Word
 FIELD_TRANSLATION=Translation
 FIELD_AUDIO=Pronunciation

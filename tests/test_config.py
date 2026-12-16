@@ -10,7 +10,7 @@ def test_defaults_without_any_keys():
     assert s.telegram_bot_token is None
     assert s.anki_connect_url == "http://127.0.0.1:8765"
     assert s.anki_deck == "Spanish"
-    assert s.anki_note_type == "Picture Word"
+    assert s.anki_note_type == "Picture Words"
     assert (s.field_word, s.field_translation, s.field_audio, s.field_picture) == (
         "Word",
         "Translation",

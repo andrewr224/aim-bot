@@ -85,7 +85,7 @@ class Settings:
             pixabay_api_key=opt("PIXABAY_API_KEY"),
             anki_connect_url=get("ANKI_CONNECT_URL", "http://127.0.0.1:8765"),
             anki_deck=get("ANKI_DECK", "Spanish"),
-            anki_note_type=get("ANKI_NOTE_TYPE", "Picture Word"),
+            anki_note_type=get("ANKI_NOTE_TYPE", "Picture Words"),
             field_word=get("FIELD_WORD", "Word"),
             field_translation=get("FIELD_TRANSLATION", "Translation"),
             field_audio=get("FIELD_AUDIO", "Pronunciation"),
