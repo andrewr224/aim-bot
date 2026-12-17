@@ -460,6 +460,11 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
     app.add_handler(CallbackQueryHandler(on_duplicate, pattern=r"^dup_(yes|no):\d+$"))
     app.add_error_handler(on_error)
-    app.job_queue.run_once(resume, when=1)
-    app.job_queue.run_repeating(retry_ready, interval=RETRY_INTERVAL, first=10)
+    # APScheduler skips a job that starts more than 1 s late by default, and startup
+    # (Telegram and Anki checks) can take longer than that: run them however late.
+    late_ok = {"misfire_grace_time": None}
+    app.job_queue.run_once(resume, when=1, job_kwargs=late_ok)
+    app.job_queue.run_repeating(
+        retry_ready, interval=RETRY_INTERVAL, first=10, job_kwargs=late_ok
+    )
     return app

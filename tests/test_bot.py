@@ -197,3 +197,19 @@ async def test_slash_text_is_never_a_word(text):
     # No pipeline in bot_data: reaching the job store would raise KeyError.
     await on_text(SimpleNamespace(effective_message=message), SimpleNamespace(bot_data={}))
     assert len(sent) == 1 and sent[0].startswith("Unknown command.")
+
+
+def test_startup_jobs_run_however_late(tmp_path):
+    from anki_bot.bot import build_application
+
+    settings = Settings.from_env({
+        "TELEGRAM_BOT_TOKEN": "123:abc",
+        "ALLOWED_USER_ID": "42",
+        "DEEPL_API_KEY": "x:fx",
+        "DATA_DIR": str(tmp_path),
+    })
+    app = build_application(settings)
+    jobs = app.job_queue.scheduler.get_jobs()
+    assert sorted(j.name for j in jobs) == ["resume", "retry_ready"]
+    assert all(j.misfire_grace_time is None for j in jobs)
+    app.bot_data["pipeline"].store.close()
