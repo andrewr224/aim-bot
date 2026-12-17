@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import logging
+from collections.abc import Awaitable
 
 from telegram import (
     Bot,
@@ -17,6 +18,7 @@ from telegram import (
     ReplyParameters,
     Update,
 )
+from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -163,12 +165,22 @@ async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     number = int(rest[0]) if action == "pick" else None
     if job is None or not await pipeline.choose(job, number):
-        await query.answer("This one is already handled.")
-        await query.edit_message_reply_markup(None)
+        await best_effort(query.answer("This one is already handled."), "answer a repeat tap")
+        await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
         return
-    await query.answer()
-    await query.edit_message_reply_markup(None)
+    # The choice is saved. Telegram refuses to answer a tap that arrives more than
+    # ~15 s late (for example after a network drop), but the note must still be added.
+    await best_effort(query.answer(), "answer the tap")
+    await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
     await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
+
+
+async def best_effort(call: Awaitable, what: str) -> None:
+    """Await a cosmetic Telegram call; log a refusal in one line instead of failing."""
+    try:
+        await call
+    except TelegramError as exc:
+        log.warning("could not %s: %s", what, exc)
 
 
 async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: bool) -> bool:
@@ -251,6 +263,16 @@ async def post_init(app: Application) -> None:
         log.info("Anki setup OK: deck %r, note type %r", settings.anki_deck, settings.anki_note_type)
 
 
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Network drops are routine (polling retries by itself): one line. Anything else: traceback."""
+    error = context.error
+    # BadRequest subclasses NetworkError but is a real mistake, so it keeps its traceback.
+    if isinstance(error, NetworkError) and not isinstance(error, BadRequest):
+        log.warning("Telegram network problem: %s", error)
+    else:
+        log.error("unhandled error", exc_info=error)
+
+
 async def post_shutdown(app: Application) -> None:
     await app.bot_data["http"].aclose()
     app.bot_data["pipeline"].store.close()
@@ -274,6 +296,7 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CommandHandler(["start", "help"], cmd_help))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
+    app.add_error_handler(on_error)
     app.job_queue.run_once(resume, when=1)
     app.job_queue.run_repeating(retry_ready, interval=RETRY_INTERVAL, first=10)
     return app

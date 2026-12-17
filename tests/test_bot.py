@@ -1,9 +1,13 @@
 from types import SimpleNamespace
 
 import pytest
+import logging
+
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import ApplicationHandlerStop
 
-from anki_bot.bot import format_entry, guard, picker_keyboard
+from anki_bot import bot as bot_mod
+from anki_bot.bot import format_entry, guard, on_choice, on_error, picker_keyboard
 from anki_bot.config import Settings
 from anki_bot.parser import parse_entry
 
@@ -59,3 +63,67 @@ def test_picker_keyboard_without_pictures():
 
 def test_callback_data_fits_telegram_limit():
     assert len("pick:9999999999:4".encode()) <= 64
+
+
+class StaleQuery:
+    """A tap whose acknowledgement Telegram refuses, as after a network drop."""
+
+    def __init__(self, data):
+        self.data = data
+
+    async def answer(self, *args):
+        raise BadRequest("Query is too old and response timeout expired or query id is invalid")
+
+    async def edit_message_reply_markup(self, markup):
+        raise BadRequest("Message to edit not found")
+
+
+class FakePipeline:
+    def __init__(self, choose_result):
+        self.choose_result = choose_result
+        self.store = SimpleNamespace(get=lambda job_id: SimpleNamespace(id=job_id))
+
+    async def choose(self, job, number):
+        self.chosen = number
+        return self.choose_result
+
+
+async def test_late_tap_still_adds_the_note(monkeypatch, caplog):
+    added = []
+
+    async def fake_add(bot, pipeline, job_id, *, tell_if_closed):
+        added.append((job_id, tell_if_closed))
+
+    monkeypatch.setattr(bot_mod, "add_job", fake_add)
+    pipeline = FakePipeline(choose_result=True)
+    update = SimpleNamespace(callback_query=StaleQuery("pick:5:2"))
+    context = SimpleNamespace(bot=None, bot_data={"pipeline": pipeline})
+
+    with caplog.at_level(logging.WARNING):
+        await on_choice(update, context)
+    assert pipeline.chosen == 2
+    assert added == [(5, True)]
+    assert "could not answer the tap: Query is too old" in caplog.text
+
+
+async def test_late_repeat_tap_does_not_raise(monkeypatch):
+    async def fail_add(*args, **kwargs):
+        raise AssertionError("a repeat tap must not add")
+
+    monkeypatch.setattr(bot_mod, "add_job", fail_add)
+    update = SimpleNamespace(callback_query=StaleQuery("skip:5"))
+    await on_choice(update, SimpleNamespace(bot=None, bot_data={"pipeline": FakePipeline(False)}))
+
+
+async def test_network_errors_are_one_line(caplog):
+    with caplog.at_level(logging.WARNING):
+        await on_error(None, SimpleNamespace(error=NetworkError("httpx.ConnectError: name resolution")))
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING and record.exc_info is None
+
+
+async def test_other_errors_keep_their_traceback(caplog):
+    with caplog.at_level(logging.WARNING):
+        await on_error(None, SimpleNamespace(error=BadRequest("Can't parse entities")))
+    (record,) = caplog.records
+    assert record.levelno == logging.ERROR and record.exc_info is not None
