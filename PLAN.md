@@ -284,14 +284,247 @@ README steps:
 
 - None at the moment.
 
-## 13. Ideas for later versions
+## 13. More pictures (milestone 11)
 
-Not planned in detail yet; notes for after milestone 10.
+When none of the 4 pictures fits, the user can ask for more without starting over.
 
-- **More than one deck.** Let the bot add to several decks, not just `Spanish`.
-- **Detect the word's language.** With several decks (and languages), work out which language a word is in, to pick the deck and the translation direction.
-- **Audio on or off.** Make the pronunciation step configurable per deck.
-- **Pictures on or off.** Make the picture step configurable per deck.
-- **Settings from the deck itself.** The note type of the deck's first card could decide the above, for example whether it has a picture or pronunciation field.
-- **"Load more pictures" button.** Fetch the next 4 candidates when none of the first ones fits.
-- **Hear the audio before adding.** Send the Forvo recording to Telegram so it can be checked along with the picture.
+### 13.1 Picker buttons
+
+```
+[1] [2] [3] [4]
+[Skip]
+[🔄 More pictures] [🔍 Search for…]
+```
+
+The picker text also shows the query used: `Searched: cupboard`.
+
+- **🔄 More pictures** (`more:<job>`): the next results for the same query, skipping URLs already shown for this job.
+  - Pexafy: ask for the next page.
+  - Pixabay: ask for the next page.
+  - **VERIFY** the page parameter of both APIs.
+- **🔍 Search for…** (`search:<job>`): the bot sends "What should I search for?" with Telegram's `ForceReply` (`input_field_placeholder` = "e.g. kitchen cupboard"). The text of the user's **reply to that message** becomes the new query, starting from page 1.
+- **Shortcut:** a text reply to the picker message itself is also taken as a new query.
+- Only replies count. A message that is not a reply to the prompt or the picker is a new word as before, so a search can never swallow a word by accident.
+
+### 13.2 Behaviour
+
+- A new batch is sent as a new album and picker. The old picker loses its buttons, and the old candidate files are deleted. Numbers 1–4 always refer to the latest batch.
+- If nothing new is found: "No more pictures for 'cupboard'." The old buttons stay, so the user can search for something else or Skip.
+- The job stays `AWAITING_CHOICE` throughout. New columns:
+  - `image_query`, `image_page`
+  - `seen_urls_json`
+  - `picker_message_id` and `query_prompt_message_id`: replies are matched by these after a restart.
+- A tap on a picture from an older batch: "This one is already handled." The old keyboard is removed when a new batch is sent, so this only happens with very late taps.
+- Each tap costs one Pexafy request and maybe one Pixabay request. Pexafy's monthly quota warnings are shown as before.
+
+### 13.3 Tests
+
+- Mocked search: pages advance and already-seen URLs are skipped.
+- A reply to the prompt becomes a query, and a non-reply stays a new word.
+- A restart between the prompt and the reply still works.
+- Telegram test: a word with poor pictures, then More, then Search for… with your own words, then pick.
+
+## 14. Hear and choose the audio (milestone 12)
+
+The user hears the recordings before the note is added and picks one per term. A personal rating of Forvo speakers, learned from those picks, decides which recordings come first.
+
+### 14.1 What Forvo gives per recording (checked 2026-12-17)
+
+`id`, `username`, `country`, `sex`, `rate`, `num_votes`, `num_positive_votes`, `hits`, `addtime`, `pathmp3`, `pathogg`. The mp3 links expire after about 2 hours.
+
+### 14.2 In Telegram
+
+**Messages for one entry**, in this order:
+
+1. One **audio album per term**: up to 3 recordings, sent as one album (`send_media_group` with `InputMediaAudio`). Each track has `title` = the term and `performer` = the speaker. Captions are numbered: `1 · ⭐ Orphneus · 🇦🇷 Argentina · ♂`.
+2. The picture album (§13).
+3. **One choice message** with the entry, the warnings, and every button:
+
+```
+🔊 gato
+[✓ 1 ⭐⭐ Orphneus 🇦🇷] [2 ajfaggiani 🇦🇷] [3 camilorosa 🇨🇱]
+[🔄 More audio] [🚫 No audio] [🔍 Other word…]
+🖼 Pick a picture:
+[1] [2] [3] [4] [Skip]
+[🔄 More pictures] [🔍 Search for…]
+```
+
+- With several terms there is one 🔊 block per term, each with its own buttons.
+- **Track buttons** (`aud:<job>:<term>:<n>`): the first track is ticked (✓) from the start. A tap only moves the tick. The **picture tap (or Skip) is still the one approval**, and the ticked track at that moment goes into the note.
+- **🔄 More audio** (`amore:<job>:<term>`):
+  - It sends the **next 3 recordings as a new album below the earlier ones**, and the numbering carries on (4–6, 7–9, …). Earlier tracks stay playable and can still be ticked.
+  - The choice message is then deleted and sent again under the newest album, so the buttons are always at the bottom. The bot stores the new message id with the job.
+  - The tick moves to the first new track.
+- **🚫 No audio** (`anone:<job>:<term>`): this term gets no sound. The 🔊 line says "no audio", and tapping any track ticks it again.
+- **🔍 Other word…** (`aword:<job>:<term>`):
+  - A `ForceReply` prompt, as in §13. The reply text is looked up on Forvo for this term.
+  - Its recordings start a fresh list, as a new album with the numbering from 1.
+  - The old word's tracks can no longer be chosen.
+- **👁 Show N hidden** (`ahidden:<job>:<term>`):
+  - It appears instead of **More audio** when only tier −2 recordings are left.
+  - Tapping it sends them as a further batch, marked ⛔.
+  - If a word has *only* tier −2 recordings, they are shown straight away, marked ⛔.
+- **When nothing is left:** if a term has no recordings at all, its 🔊 line says "No Forvo recording of 'x'" and shows only 🔍 Other word…. If More audio finds nothing new and nothing is hidden, the bot says "No more recordings" and keeps the buttons.
+- **After the note is added**, all buttons are removed. Late taps get "This one is already handled."
+
+### 14.3 Speaker rating
+
+Kept **per language**, in table `speakers(language, username, score, picks, passes, updated_at)`. The `picks` and `passes` counts are kept so the formula can change later.
+
+| Score | Tier | Marker | Effect |
+|---|---|---|---|
+| ≥ +24 | 2 | ⭐⭐ | Above everyone |
+| +12 … +23 | 1 | ⭐ | Above Forvo's rating, inside its country group |
+| −11 … +11 | 0 | | None |
+| −23 … −12 | −1 | ▾ | After everyone at tier 0 and above |
+| ≤ −24 | −2 | ⛔ | Hidden; shown only via 👁 or when nothing else exists |
+
+Every speaker starts at 0. Scores are capped at **±36**, so leaving tier ±2 takes 13 points the other way.
+
+**Ranking order**, used to make the batches of 3:
+
+1. Tier 2. Among them: preferred country first, then Forvo `rate`, then `num_votes`.
+2. Preferred country: tier 1, then tier 0. Each group by `rate`, then `num_votes`.
+3. Other countries: tier 1, then tier 0. Same order inside.
+4. Tier −1: preferred country first, then `rate`, then `num_votes`.
+5. Tier −2: hidden (see 👁 above).
+
+**Points**, applied per term **only when the note reaches ADDED**, in one database transaction with the state change:
+
+| Situation | Points |
+|---|---|
+| Speaker of the ticked track | **+1** (`picks` +1) |
+| Speakers in a batch the user went past with More audio | **−1** each (`passes` +1) |
+| Speakers in the last batch who were not picked | 0 |
+| The term ends as 🚫 No audio | Skipped batches −1, the last batch 0 |
+| 🔍 Other word… | The old word's batches are forgotten (no points); the new word is scored by the rules above |
+| The note is cancelled or fails | No points at all |
+
+- A speaker gets at most one change per term, however many batches they were part of. If one of their recordings is ticked, they get +1, even when another of their recordings was in a skipped batch.
+
+### 14.4 `/speakers`
+
+- Lists speakers per language, grouped by tier, with score, picks and passes. The top and bottom ones come first.
+- Buttons per speaker: **⭐ Promote** (score to +24) and **⛔ Block** (score to −24). **Reset** sets the score back to 0.
+- A manual change is logged, and it keeps the picks and passes counts.
+
+### 14.5 Behind the scenes
+
+- At intake: one Forvo request per term, as before. Store the full list in the job (`audio_options_json`: per term, the recordings with `id`, `username`, `country`, `sex`, `rate`, `num_votes`, `pathmp3`, and when the list was fetched). Rank it with the ratings from the start of the job, and download the first batch.
+- Also stored per job:
+  - per term: the batches shown (lists of recording ids), the ticked recording, and the "no audio" flag;
+  - the message ids of the albums and of the choice message.
+
+  These ids let the buttons and replies keep working after a restart.
+- **🔄 More audio / 👁** downloads the next batch. If the list is older than about 1 h 45 min, or a download fails with 403 or 404, it first fetches the list again (one counted Forvo request) and finds the recordings by `id`.
+- Only the ticked files are uploaded to Anki. All downloaded files are deleted with the job's media folder.
+- **VERIFY:**
+  - Telegram's rules for audio albums: audio only, 2–10 items, and what to do when there is just 1 recording (send a single `send_audio`).
+  - Whether Forvo counts mp3 downloads toward the 500-a-day limit (assumed: no, only API requests).
+- In version 2 (§15), a deck with no `audio` field gets no audio albums and no 🔊 rows.
+
+### 14.6 Tests
+
+- Mocked tests:
+  - the ranking order for every tier, with the country and Forvo-rating fallbacks;
+  - hidden tier −2, with and without other recordings;
+  - points on ADDED: picked, passed once and twice (still −1), the same speaker in two batches, No audio, Other word, and no points on cancel;
+  - the ±36 cap;
+  - batches and the ticked track surviving a restart;
+  - a stale list being fetched again (counted).
+- Telegram test:
+  - `gato`: tick track 2, then More audio, then tick track 1 from the first batch, then pick a picture. Check the card's sound and the scores in `/speakers`.
+  - `la alacena, la despensa`: No audio on one term.
+  - `echar de menos`: Other word…
+  - Cancel a note after More audio, and check that no scores changed.
+
+## 15. Version 2: several decks (milestones 13–18)
+
+Milestones 1–10 are done; milestones 11–12 are §13–14. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`.
+
+### 15.1 What the user's Anki looks like today (checked 2026-12-17)
+
+| Deck | Note type | Fields | What the notes hold |
+|---|---|---|---|
+| Spanish | Picture Words | Word, Translation, Pronunciation, Picture, Gender… | word, English, audio, picture |
+| Portuguese | Picture Words | same | word (with audio inline), English |
+| British English | Basic-a2609 | Front, Back | word on Front, only `[sound:…]` on Back |
+
+So the decks really do differ: English has no translation and keeps its audio on the back. Nothing about this may be hardcoded; it all comes from `/setup`.
+
+### 15.2 Configuration
+
+- `.env` keeps only secrets and the machine setup: `TELEGRAM_BOT_TOKEN`, `ALLOWED_USER_ID`, the API keys, `ANKI_CONNECT_URL`, `DATA_DIR`, `IMAGE_MAX_SIDE`, `IMAGE_KEEP_MAX_KB`.
+- Deck settings live in SQLite (`bot.db`, table `decks`), written by `/setup`. One row per managed deck:
+  - `deck`: the Anki deck name.
+  - `note_type`: the Anki note type.
+  - `language`: the language of the words in this deck (`es`, `pt`, `en`, …).
+  - `fields`: the role of each field of the note type, as JSON. Roles:
+    - `word`: the word as typed.
+    - `translation`: DeepL into `translate_to`, or the user's `= …` text.
+    - `audio`: Forvo `[sound:…]`.
+    - `picture`: the chosen picture.
+    - `meaning`: a definition. Its source is an open item (§15.7).
+    - none: the field is left alone.
+
+    A field may hold several roles, joined with a space. For example, English `Back` = `audio` + `picture`.
+  - `translate_to`: the target language when a field has the `translation` role (default `en`).
+  - `forvo_country`: the preferred speaker country, or none for "best rated".
+- A step whose role no field has is skipped entirely. No audio field means no Forvo request, and no picture field means no image search and no picker. In that case the bot asks for a plain **Add** / **Cancel** before adding, because the picture tap is no longer there to serve as approval.
+- **Upgrade path.** If the `decks` table is empty but the old `ANKI_DECK`/`FIELD_*` variables are set, create one deck row from them at startup, so the running bot keeps working until `/setup` is run. If there are no decks at all, answer every word with "Run /setup first".
+
+### 15.3 `/setup` (Telegram)
+
+A guided conversation with inline buttons. Every step shows the current choice, so running `/setup` again works as an edit.
+
+1. **Decks.** The bot lists the Anki decks (`deckNames`) as toggle buttons (✅ = managed), then **Next**.
+2. For each chosen deck:
+   1. **Note type.** Buttons from `modelNames`. The one used by most notes already in the deck is marked "(used in this deck)" and preselected.
+   2. **Language.** Buttons for the supported languages. The bot preselects a guess from the deck name and from detecting the language of a few existing notes.
+   3. **Fields.** For each field of the note type (`modelFieldNames`), toggle buttons for the roles. The bot preselects them from the field names (Word/Front/Expression → word; Translation/Meaning → translation; Pronunciation/Audio/Sound → audio; Picture/Image → picture) and from what existing notes contain (a field that only holds `[sound:…]` → audio). Exactly one field must have `word`.
+   4. **Translate to** (only if a field has `translation`): language buttons.
+   5. **Speaker country** (only if a field has `audio`): the common countries for that language (es: Argentina, Spain, Mexico…; pt: Brazil, Portugal; en: United Kingdom, United States…), plus **Best rated**.
+3. **Summary** of every deck, then **Save** / **Start over**. Nothing changes until Save.
+
+- At startup, and before each add, check that each managed deck, note type and field still exists. If one is gone, tell the user and ask them to run `/setup` again. Jobs for other decks carry on.
+- A job stores a copy of its deck's settings when it is created, so a `/setup` in the middle does not change jobs already in progress.
+
+### 15.4 Choosing the deck for a word
+
+In this order:
+
+1. **One managed deck:** use it.
+2. **Prefix:** `pt: casa`, `es: casa`, `en: house`. A language code picks the deck with that language. If two decks share a language, the bot asks which one.
+3. **Detection:** `lingua-language-detector`, limited to the languages of the managed decks, run on the Spanish-side text (before `=`). If the top language's confidence is high and clearly ahead of the next one, use it. Otherwise ask with one button per candidate deck ("🇪🇸 Spanish · 🇵🇹 Portuguese"), and carry on after the tap. The thresholds are settings, tuned on real words in m16.
+   - **VERIFY** the library's current API, its wheel size in the container, and how it does on single words for es/pt/en.
+   - DeepL's `detected_source_lang` is not used to choose (DeepL is only called after the deck is known), but a mismatch with the chosen deck is logged, to help tune the thresholds.
+
+The new state `CONFIRM_LANGUAGE` holds a job while the bot waits for that answer. It survives restarts like the other states (callback `lang:<job>:<deck_id>`).
+
+### 15.5 Per-language rules
+
+- **Articles** removed for the lookup form:
+  - `es`: el la los las un una unos unas lo
+  - `pt`: o a os as um uma uns umas
+  - `en`: the a an, plus `to` before a verb ("to miss" → "miss")
+- **Forvo:** the language code in the URL comes from the deck's language.
+- **DeepL:** the source is the deck's language and the target is `translate_to`. Note that DeepL's target codes differ: `EN-US`/`EN-GB`, `PT-BR`/`PT-PT`. **VERIFY** the current list.
+- **Duplicate check:** searches the deck's own name and its `word` field.
+
+### 15.6 Milestones
+
+13. **Deck settings inside the code.** Add a `DeckConfig` type and the `decks` table, created from the old `.env` variables. Change the pipeline so the field roles decide what is fetched and filled (skip Forvo, pictures or DeepL when no field needs them). Add the plain Add/Cancel step for decks without pictures. Add per-language articles. Nothing changes for the user yet; the existing tests are rewritten around `DeckConfig`.
+14. **`/setup`** in Telegram, as in §15.3, including the startup and pre-add checks. README and `.env.example` updated (deck settings removed from `.env`).
+15. **Several decks, chosen by prefix.** `xx:` prefix, a job remembers its deck, `/queue` shows the deck, the summary names the deck. Test with the three real decks: a Spanish word, a Portuguese word, and an English word that goes to Front/Back with audio only.
+16. **Automatic language detection** with lingua and the "which deck?" buttons. Tune the thresholds on a list of real words from the user's decks.
+17. **Meaning field** (if the user wants it; see §15.7).
+18. **End-to-end check** against the container, as in milestone 10, across all three decks, including More pictures, Search for…, choosing the audio, and `/speakers`.
+
+### 15.7 Open items for version 2
+
+- **Meaning role:** what should fill a "meaning" field? Options: a dictionary API (for example a free English dictionary for the English deck), or leaving the role out until a deck needs it.
+- **Picture search for English words:** the search already uses English, so the word itself is the query. Confirm that this is wanted for decks without a translation.
+
+## 16. Ideas for later versions
+
+- None at the moment.
