@@ -356,11 +356,11 @@ The user hears the recordings before the note is added and picks one per term. A
 - **Track buttons** (`aud:<job>:<term>:<n>`): the first track is ticked (✓) from the start. A tap only moves the tick. The **picture tap (or Skip) is still the one approval**, and the ticked track at that moment goes into the note.
 - **🔄 More audio** (`amore:<job>:<term>`):
   - It sends the **next 3 recordings as a new album below the earlier ones**, and the numbering carries on (4–6, 7–9, …). Earlier tracks stay playable and can still be ticked.
-  - The choice message is then deleted and sent again under the newest album, so the buttons are always at the bottom. The bot stores the new message id with the job.
+  - The choice message is then deleted and sent again under the newest album, so the buttons are always at the bottom. The bot stores the new message id with the job. The same happens after 🔄 More pictures and 🔍 Search for… (§13): the old choice message is deleted rather than left without buttons. If Telegram refuses the delete, its buttons are removed instead.
   - The tick moves to the first new track.
 - **🚫 No audio** (`anone:<job>:<term>`): this term gets no sound. The 🔊 line says "no audio", and tapping any track ticks it again.
 - **🔍 Other word…** (`aword:<job>:<term>`):
-  - A `ForceReply` prompt, as in §13. The reply text is looked up on Forvo for this term.
+  - A `ForceReply` prompt, as in §13. The reply text is looked up on Forvo for this term (one counted request). The prompt is stored in the table `prompts(message_id, job_id, kind, term)`, so a reply after a restart still works.
   - Its recordings start a fresh list, as a new album with the numbering from 1.
   - The old word's tracks can no longer be chosen.
 - **👁 Show N hidden** (`ahidden:<job>:<term>`):
@@ -421,9 +421,9 @@ Every speaker starts at 0. Scores are capped at **±36**, so leaving tier ±2 ta
   These ids let the buttons and replies keep working after a restart.
 - **🔄 More audio / 👁** downloads the next batch. If the list is older than about 1 h 45 min, or a download fails with 403 or 404, it first fetches the list again (one counted Forvo request) and finds the recordings by `id`.
 - Only the ticked files are uploaded to Anki. All downloaded files are deleted with the job's media folder.
-- **VERIFY:**
-  - Telegram's rules for audio albums: audio only, 2–10 items, and what to do when there is just 1 recording (send a single `send_audio`).
-  - Whether Forvo counts mp3 downloads toward the 500-a-day limit (assumed: no, only API requests).
+- **Checked on 2026-12-17:**
+  - Telegram: an album holds 2–10 items, and audio can only be grouped with audio. A single recording is sent with `send_audio`. An album returns one message per item and cannot carry buttons.
+  - Forvo: whether mp3 downloads count toward the 500-a-day limit is still unknown. The page that defines a request refuses automated reads. The bot counts only API requests.
 - In version 2 (§15), a deck with no `audio` field gets no audio albums and no 🔊 rows.
 
 ### 14.6 Tests

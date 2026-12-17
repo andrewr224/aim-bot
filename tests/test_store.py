@@ -69,7 +69,7 @@ def test_survives_reopen(tmp_path):
     assert s.get(job_id).state is State.AWAITING_CHOICE
     assert new_job(s).id == job_id + 1
     s.close()
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (3,)
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (4,)
 
 
 def test_forvo_day_starts_at_22_utc():
@@ -115,4 +115,4 @@ def test_version_2_database_is_upgraded(tmp_path):
     s.update(1, picker_message_id=55)
     assert s.find_by_message(55).id == 1 and s.find_by_message(56) is None
     s.close()
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (3,)
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (4,)

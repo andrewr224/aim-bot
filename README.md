@@ -4,7 +4,10 @@ A private Telegram bot that turns a Spanish word into an Anki note. Send it a
 word, and it:
 
 1. translates it to English with DeepL, unless you gave the English yourself;
-2. downloads a native pronunciation from Forvo, preferring an Argentine speaker;
+2. sends up to three Forvo recordings per term to listen to; tap the one you
+   want (the first is ticked already), or **🔄 More audio**, **🚫 No audio**
+   or **🔍 Other word…**. The bot learns which speakers you like from your
+   picks and puts them first next time;
 3. shows up to four pictures (Pexafy, then Pixabay) to choose from. If none
    fits, **🔄 More pictures** shows the next ones, and **🔍 Search for…** (or
    a reply to the picker) searches for your own words;
@@ -36,6 +39,7 @@ kept in the note but ignored for lookups.
 | `/queue` | Jobs that are not added or cancelled yet, with their state and id |
 | `/retry` | Try the notes that are waiting for Anki now, instead of within the next minute |
 | `/cancel <id>` | Cancel a job (also clears a failed one from `/queue`) |
+| `/speakers` | The Forvo speaker ratings, with ⭐ Promote, ⛔ Block and ↺ Reset buttons |
 
 ## Setup
 

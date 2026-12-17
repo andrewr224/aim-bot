@@ -17,10 +17,12 @@ import re
 import secrets
 import shutil
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 
+from . import audio as au
 from . import forvo
 from .anki import AnkiClient, AnkiError, AnkiUnavailable
 from .config import Settings
@@ -32,6 +34,7 @@ from .translate import DeepLTranslator, TranslationError, translate_entry
 log = logging.getLogger(__name__)
 
 MAX_DUPLICATES_SHOWN = 5
+STALE_AFTER = timedelta(minutes=105)  # Forvo's mp3 links expire after about 2 h
 _SEARCH_SPECIALS = re.compile(r'([\\*_":])')
 _TAG = re.compile(r"<[^>]*>")
 
@@ -56,6 +59,17 @@ class PictureBatch:
     seen_urls: list[str]
     problems: list[str]
     exhausted: bool  # no provider has anything more for this query
+
+
+@dataclass(frozen=True)
+class AudioStep:
+    """A batch of recordings for one term, downloaded but not yet shown."""
+
+    index: int  # which term
+    term: dict  # the term's audio state with the batch added
+    new_ids: list[int]  # the batch; empty when nothing new was found
+    warnings: list[str]
+    new_word: bool  # from 🔍 Other word…, so the term's old tracks are gone
 
 
 class AddFailed(AnkiError):
@@ -139,7 +153,7 @@ class Pipeline:
             query = image_query(translation, job.entry.terms[0].lookup)
             result = await self._search(query)
             candidates = self._save_candidates(job.id, 0, result)
-            audio_files, audio_warnings = await audio_task
+            audio_terms, audio_warnings = await audio_task
         except Exception as exc:
             error = str(exc) if isinstance(exc, TranslationError) else describe(exc)
             self.store.transition(job.id, State.RECEIVED, State.FAILED, error=error)
@@ -152,7 +166,8 @@ class Pipeline:
             State.ENRICHED,
             translation=translation,
             translation_source=source,
-            audio_files=audio_files,
+            audio=audio_terms,
+            audio_files=audio_files_of(audio_terms),
             image_candidates=candidates,
             image_query=query,
             image_paging=result.paging,
@@ -184,51 +199,174 @@ class Pipeline:
             candidates.append({"file": name, "source": c.source, "url": c.url})
         return candidates
 
-    async def fetch_audio(self, job: Job) -> tuple[list[str], list[str]]:
-        """One Forvo mp3 per term, saved in the job's media folder.
+    async def fetch_audio(self, job: Job) -> tuple[list[dict], list[str]]:
+        """Per term: every Forvo recording, ranked, with the first batch downloaded.
 
-        Returns (file names in term order, warnings). Never raises: a missing or
-        failed recording only means the note has less audio.
+        Returns (audio state per term, warnings). Never raises: a failed lookup
+        only means that term has no recordings to choose from.
         """
-        key = self.settings.forvo_api_key
-        if not key:
+        if not self.settings.forvo_api_key:
             return [], []
-        results = await asyncio.gather(*(self._fetch_term_audio(job, t.lookup) for t in job.entry.terms))
-        files: list[str] = []
+        scores = self.store.speaker_scores(forvo.LANGUAGE)
+        results = await asyncio.gather(
+            *(self._start_term(job.id, t.lookup, scores) for t in job.entry.terms)
+        )
+        terms = [term for term, _, _ in results]
         warnings: list[str] = []
-        for name, warning, _ in results:
-            if name and name not in files:
-                files.append(name)
-            if warning and warning not in warnings:
-                warnings.append(warning)
+        for _, term_warnings, _ in results:
+            warnings += [w for w in term_warnings if w not in warnings]
         used = max(used for _, _, used in results)
         if used > forvo.WARN_ABOVE:
             warnings.append(f"Forvo: {used} of {forvo.DAILY_LIMIT} requests used today")
-        return files, warnings
+        return terms, warnings
 
-    async def _fetch_term_audio(self, job: Job, word: str) -> tuple[str | None, str | None, int]:
-        """Returns (file name or None, warning or None, Forvo requests used today)."""
-        s = self.settings
+    async def _start_term(self, job_id: int, word: str, scores: dict[str, int]) -> tuple[dict, list[str], int]:
+        """Look ``word`` up and show its first batch. Returns (term, warnings, requests used today)."""
         used = self.store.count_forvo_request()
         try:
-            recording = await forvo.find_recording(self.http, s.forvo_api_key, word, s.forvo_preferred_country)
-            if recording is None:
-                log.info("job %s: no Forvo recording for %r", job.id, word)
-                return None, f"Audio: Forvo has no recording of “{word}”", used
-            data = await forvo.download(self.http, recording)
+            options = await forvo.find_recordings(self.http, self.settings.forvo_api_key, word)
         except forvo.ForvoError as exc:
-            log.warning("job %s: Forvo for %r: %s", job.id, word, exc)
-            return None, f"Audio: {exc}", used
+            log.warning("job %s: Forvo for %r: %s", job_id, word, exc)
+            return au.new_term(word, [], _now(), error=str(exc)), [f"Audio: {exc}"], used
         except Exception as exc:  # never let audio sink the job
-            log.warning("job %s: Forvo for %r: %s", job.id, word, describe(exc))
-            return None, "Audio: Forvo failed unexpectedly", used
-        name = media_name("forvo", word, job.id, "mp3")
-        self._save(job.id, name, data)
+            log.warning("job %s: Forvo for %r: %s", job_id, word, describe(exc))
+            return au.new_term(word, [], _now(), error="Forvo failed unexpectedly"), ["Audio: Forvo failed unexpectedly"], used
+        term = au.new_term(word, au.rank(options, scores, self.settings.forvo_preferred_country), _now())
+        log.info("job %s: Forvo has %d recording(s) of %r", job_id, len(options), word)
+        term, warnings = await self._download_batch(job_id, term, au.next_batch(term))
+        return term, warnings, used
+
+    async def _download_batch(self, job_id: int, term: dict, batch: list[dict]) -> tuple[dict, list[str]]:
+        """Download ``batch`` and return the term with it shown, plus warnings.
+
+        A list older than STALE_AFTER, or a link that answers 403/404, is fetched
+        again first (one counted Forvo request) and its recordings found by id.
+        A recording that still fails is left out of the batch.
+        """
+        if not batch:
+            return term, []
+        refreshed = False
+        if _age(term["fetched_at"]) > STALE_AFTER:
+            term, refreshed = await self._refresh(job_id, term), True
+        warnings: list[str] = []
+        files: dict[str, str] = {}
+        todo = [o["id"] for o in batch]
+        for attempt in range(2):
+            options = {o["id"]: o for o in term["options"]}
+            results = await asyncio.gather(
+                *(self._download_one(job_id, term["word"], options[i]) for i in todo),
+                return_exceptions=True,
+            )
+            expired = []
+            for recording_id, result in zip(todo, results, strict=True):
+                if isinstance(result, forvo.LinkExpired):
+                    expired.append(recording_id)
+                elif isinstance(result, BaseException):
+                    log.warning("job %s: Forvo download: %s", job_id, describe(result))
+                else:
+                    files[str(recording_id)] = result
+            if not expired or refreshed or attempt == 1:
+                if expired:
+                    log.warning("job %s: %d Forvo link(s) still refused", job_id, len(expired))
+                break
+            term, refreshed, todo = await self._refresh(job_id, term), True, expired
+        shown = [o for o in batch if str(o["id"]) in files]
+        if len(shown) < len(batch):
+            warnings.append(f"Audio: {len(batch) - len(shown)} recording(s) of “{term['word']}” could not be downloaded")
+        return au.add_batch(term, shown, files), warnings
+
+    async def _download_one(self, job_id: int, word: str, option: dict) -> str:
+        data = await forvo.download(self.http, option["pathmp3"])
+        name = media_name("forvo", word, job_id, "mp3")
+        self._save(job_id, name, data)
         log.info(
             "job %s: Forvo %r by %s (%s, rate %d), %d bytes",
-            job.id, word, recording.username, recording.country, recording.rate, len(data),
+            job_id, word, option["username"], option["country"], option["rate"], len(data),
         )
-        return name, None, used
+        return name
+
+    async def _refresh(self, job_id: int, term: dict) -> dict:
+        """Fetch the list again for fresh mp3 links; the ranking stays as it was."""
+        self.store.count_forvo_request()
+        try:
+            fresh = await forvo.find_recordings(self.http, self.settings.forvo_api_key, term["word"])
+        except Exception as exc:
+            log.warning("job %s: refreshing Forvo links for %r: %s", job_id, term["word"], describe(exc))
+            return term
+        links = {o["id"]: o["pathmp3"] for o in fresh}
+        options = [{**o, "pathmp3": links.get(o["id"], o["pathmp3"])} for o in term["options"]]
+        log.info("job %s: Forvo links for %r fetched again", job_id, term["word"])
+        return {**term, "options": options, "fetched_at": _now()}
+
+    # --- AWAITING_CHOICE: choosing the audio (PLAN.md §14) ---
+
+    async def audio_more(self, job: Job, index: int, *, hidden: bool = False) -> AudioStep:
+        """🔄 More audio (or 👁 Show hidden): the next batch for term ``index``, downloaded.
+
+        Nothing is saved until commit_audio. ``step.new_ids`` is empty when nothing is left.
+        """
+        term = job.audio[index]
+        new, warnings = await self._download_batch(job.id, term, au.next_batch(term, hidden=hidden))
+        new_ids = new["batches"][-1] if len(new["batches"]) > len(term["batches"]) else []
+        return AudioStep(index, new, new_ids, warnings, new_word=False)
+
+    async def audio_other_word(self, job: Job, index: int, word: str) -> AudioStep:
+        """🔍 Other word…: look ``word`` up for term ``index`` and show its first batch.
+
+        The old word's tracks are dropped once this is committed. If Forvo has nothing
+        (or fails), ``new_ids`` is empty and the term stays as it was.
+        """
+        term, warnings, _ = await self._start_term(job.id, word, self.store.speaker_scores(forvo.LANGUAGE))
+        new_ids = term["batches"][0] if term["batches"] else []
+        if term["error"] and not warnings:
+            warnings = [f"Audio: {term['error']}"]
+        return AudioStep(index, term, new_ids, warnings, new_word=True)
+
+    def commit_audio(self, job: Job, step: AudioStep, album_ids: list[int]) -> Job | None:
+        """Save a shown batch. Returns the updated job, or None if it left AWAITING_CHOICE."""
+        term = dict(step.term)
+        term["album_ids"] = album_ids if step.new_word else [*job.audio[step.index]["album_ids"], *album_ids]
+        warnings = list(job.warnings) + [w for w in step.warnings if w not in job.warnings]
+        if not self._set_audio(job, step.index, term, warnings=warnings):
+            self.drop_audio(job, step)
+            return None
+        log.info(
+            "job %s: audio batch for %r: %s",
+            job.id, term["word"], ", ".join(au.option(term, i)["username"] for i in step.new_ids),
+        )
+        return self.store.get(job.id)
+
+    def drop_audio(self, job: Job, step: AudioStep) -> None:
+        folder = self.media_dir(job.id)
+        for recording_id in step.new_ids:
+            name = step.term["files"].get(str(recording_id))
+            if name:
+                (folder / name).unlink(missing_ok=True)
+
+    def audio_tick(self, job: Job, index: int, track: int) -> Job | None:
+        """Tick track ``track`` of term ``index``. None if the tap no longer applies."""
+        if job.state is not State.AWAITING_CHOICE or not 0 <= index < len(job.audio):
+            return None
+        term = au.tick(job.audio[index], track)
+        if term is None or not self._set_audio(job, index, term):
+            return None
+        return self.store.get(job.id)
+
+    def audio_none(self, job: Job, index: int) -> Job | None:
+        """🚫 No audio for term ``index``."""
+        if job.state is not State.AWAITING_CHOICE or not 0 <= index < len(job.audio):
+            return None
+        if not self._set_audio(job, index, au.no_audio(job.audio[index])):
+            return None
+        return self.store.get(job.id)
+
+    def _set_audio(self, job: Job, index: int, term: dict, **fields) -> bool:
+        terms = list(job.audio)
+        terms[index] = term
+        return self.store.transition(
+            job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE,
+            audio=terms, audio_files=audio_files_of(terms), **fields,
+        )
 
     def _save(self, job_id: int, name: str, data: bytes) -> None:
         """Write a media file, creating the folder (a /cancel may have just removed it)."""
@@ -473,8 +611,12 @@ class Pipeline:
                 log.warning("job %s: could not add: %s", job.id, error)
                 self.store.update(job.id, state=State.FAILED, error=error)
                 raise AddFailed(error) from exc
-            job = self.store.update(job.id, state=State.ADDED, error=None)
+            changes = speaker_changes(job)
+            self.store.mark_added(job.id, forvo.LANGUAGE, changes, au.SCORE_CAP)
+            job = self.store.get(job.id)
         log.info("job %s: added note %s for %r", job.id, note_id, job.word)
+        if changes:
+            log.info("job %s: speaker points %s", job.id, ", ".join(f"{u} {d:+d}" for u, d in changes))
         self.remove_media(job.id)
         return job
 
@@ -536,6 +678,32 @@ def describe(exc: BaseException) -> str:
     """An unexpected error in one line for the user and the log."""
     text = str(exc)
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _age(stamp: str) -> timedelta:
+    try:
+        return datetime.now(UTC) - datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return timedelta.max
+
+
+def audio_files_of(terms: list[dict]) -> list[str]:
+    """The ticked file of each term, in term order, without repeats."""
+    files: list[str] = []
+    for term in terms:
+        name = au.ticked_file(term)
+        if name and name not in files:
+            files.append(name)
+    return files
+
+
+def speaker_changes(job: Job) -> list[tuple[str, int]]:
+    """(username, ±1) for every term of the job (PLAN.md §14.3)."""
+    return [(user, delta) for term in job.audio for user, delta in au.points(term).items()]
 
 
 def pictures_exhausted(job: Job) -> bool:

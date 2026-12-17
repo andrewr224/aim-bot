@@ -271,54 +271,99 @@ def test_summary(tmp_path):
     store.close()
 
 
+SPEAKERS = [("ar1", "Argentina", "m"), ("ar2", "Argentina", "f"), ("cl1", "Chile", "m"),
+            ("es1", "Spain", "f"), ("mx1", "Mexico", "m"), ("ar3", "Argentina", "m"), ("pe1", "Peru", "f")]
+
+
+def forvo_items(word):
+    """7 recordings per word, ids unique per word, Forvo's rate falling."""
+    base = sum(map(ord, word)) * 100
+    return [
+        {"id": base + n, "username": u, "country": c, "sex": s, "rate": 10 - n, "num_votes": 0,
+         "pathmp3": f"https://audio.test/{word}/{u}.mp3?v=1"}
+        for n, (u, c, s) in enumerate(SPEAKERS)
+    ]
+
+
 @pytest.fixture
 def forvo_pipeline(tmp_path, monkeypatch):
-    """A pipeline with a Forvo key; 'despensa' has no recording, 'roto' fails."""
+    """A pipeline with a Forvo key; 'despensa' has no recording, 'roto' fails.
+
+    ``p.expired`` holds mp3 URLs that answer 403 (stale links).
+    """
     from anki_bot import forvo
 
     settings = Settings.from_env(
         {"DATA_DIR": str(tmp_path), "ANKI_CONNECT_URL": ANKI, "FORVO_API_KEY": "k"}
     )
     asked = []
+    expired = set()
+    version = {"v": 1}
 
-    async def fake_find(client, key, word, country):
-        asked.append((word, country))
+    async def fake_find(client, key, word):
+        asked.append(word)
         if word == "roto":
             raise forvo.ForvoError("Forvo daily request limit reached")
         if word == "despensa":
-            return None
-        return forvo.Recording(f"https://audio.test/{word}.mp3", "Argentina", "ar", 1, 1)
+            return []
+        items = forvo_items(word)
+        for i in items:
+            i["pathmp3"] = i["pathmp3"].replace("?v=1", f"?v={version['v']}")
+        return forvo.recordings(items)
 
-    async def fake_download(client, recording):
-        return b"ID3" + recording.mp3_url.encode()
+    async def fake_download(client, url):
+        if url in expired:
+            raise forvo.LinkExpired("Forvo download failed (403)")
+        return b"ID3" + url.encode()
 
     async def fake_images(client, query, **kwargs):
         return SearchResult(candidates=[], problems=[])
 
-    monkeypatch.setattr(forvo, "find_recording", fake_find)
+    monkeypatch.setattr(forvo, "find_recordings", fake_find)
     monkeypatch.setattr(forvo, "download", fake_download)
     monkeypatch.setattr(pipeline_mod, "find_candidates", fake_images)
     store = JobStore(settings.db_path)
     p = Pipeline(settings, store, FakeTranslator(), http=None)
-    p.asked = asked
+    p.asked, p.expired, p.link_version = asked, expired, version
     yield p
     store.close()
 
 
-async def test_enrich_fetches_one_recording_per_term(forvo_pipeline):
+def users(term, ids):
+    from anki_bot import audio
+
+    return [audio.option(term, i)["username"] for i in ids]
+
+
+async def test_enrich_ranks_recordings_and_shows_three(forvo_pipeline):
     p = forvo_pipeline
     job = await p.enrich(intake(p, "la alacena, la despensa"))
-    assert sorted(p.asked) == [("alacena", "Argentina"), ("despensa", "Argentina")]
+    assert sorted(p.asked) == ["alacena", "despensa"]
+    alacena, despensa = job.audio
+    # Preferred country (Argentina) first, then the others by Forvo's rate.
+    assert [o["username"] for o in alacena["options"]] == ["ar1", "ar2", "ar3", "cl1", "es1", "mx1", "pe1"]
+    assert users(alacena, alacena["batches"][0]) == ["ar1", "ar2", "ar3"]
+    assert len(alacena["files"]) == 3 and alacena["ticked"] == alacena["batches"][0][0]
+    assert despensa["options"] == [] and despensa["batches"] == [] and despensa["error"] is None
     assert len(job.audio_files) == 1
     assert re.fullmatch(rf"forvo_alacena_{job.id}_[0-9a-f]{{8}}\.mp3", job.audio_files[0])
-    assert (p.media_dir(job.id) / job.audio_files[0]).read_bytes().startswith(b"ID3")
-    assert job.warnings == ["Audio: Forvo has no recording of “despensa”"]
+    assert (p.media_dir(job.id) / job.audio_files[0]).read_bytes() == b"ID3https://audio.test/alacena/ar1.mp3?v=1"
+    assert job.warnings == []
+
+
+async def test_ranking_uses_the_scores_at_the_start(forvo_pipeline):
+    p = forvo_pipeline
+    p.store.mark_added(0, "es", [("pe1", 1)] * 24 + [("ar1", -1)] * 30, 36)
+    job = await p.enrich(intake(p, "gato"))
+    (term,) = job.audio
+    assert users(term, term["batches"][0]) == ["pe1", "ar2", "ar3"]  # ⭐⭐ first; ar1 hidden
+    assert term["options"][-1]["username"] == "ar1" and term["options"][-1]["tier"] == -2
 
 
 async def test_whole_phrase_is_one_lookup(forvo_pipeline):
     p = forvo_pipeline
     job = await p.enrich(intake(p, "echar de menos"))
-    assert p.asked == [("echar de menos", "Argentina")]
+    assert p.asked == ["echar de menos"]
     assert len(job.audio_files) == 1
     assert job.audio_files[0].startswith(f"forvo_echar-de-menos_{job.id}_")
 
@@ -328,6 +373,7 @@ async def test_forvo_failure_keeps_the_job_going(forvo_pipeline):
     job = await p.enrich(intake(p, "roto = broken"))
     assert job.state is State.ENRICHED
     assert job.audio_files == []
+    assert job.audio[0]["error"] == "Forvo daily request limit reached"
     assert job.warnings == ["Audio: Forvo daily request limit reached"]
 
 
@@ -337,6 +383,138 @@ async def test_warns_when_daily_count_passes_450(forvo_pipeline):
         p.store.count_forvo_request()
     job = await p.enrich(intake(p, "la alacena, la mesa"))
     assert job.warnings == ["Forvo: 451 of 500 requests used today"]
+
+
+async def waiting(p, text="gato = cat"):
+    job = await p.enrich(intake(p, text))
+    return p.store.update(job.id, state=State.AWAITING_CHOICE)
+
+
+async def test_more_audio_tick_and_no_audio(forvo_pipeline):
+    p = forvo_pipeline
+    job = await waiting(p)
+    step = await p.audio_more(job, 0)
+    assert users(step.term, step.new_ids) == ["cl1", "es1", "mx1"]
+    assert p.store.get(job.id).audio[0]["batches"] == job.audio[0]["batches"]  # not saved yet
+    job = p.commit_audio(job, step, [301, 302, 303])
+    term = job.audio[0]
+    assert len(term["batches"]) == 2 and users(term, [term["ticked"]]) == ["cl1"]
+    assert term["album_ids"] == [301, 302, 303]
+    assert job.audio_files == [term["files"][str(term["ticked"])]]
+
+    job = p.audio_tick(job, 0, 2)  # ar2, from the first batch
+    assert users(job.audio[0], [job.audio[0]["ticked"]]) == ["ar2"]
+    assert p.audio_tick(job, 0, 7) is None  # no track 7 yet
+    job = p.audio_none(job, 0)
+    assert job.audio_files == [] and job.audio[0]["no_audio"]
+
+
+async def test_nothing_left_and_dropped_batch(forvo_pipeline):
+    p = forvo_pipeline
+    job = await waiting(p)
+    for _ in range(2):
+        job = p.commit_audio(job, step := await p.audio_more(job, 0), [])
+    assert users(job.audio[0], step.new_ids) == ["pe1"]
+    step = await p.audio_more(job, 0)
+    assert step.new_ids == []
+
+    job = await waiting(p, "perro = dog")
+    step = await p.audio_more(job, 0)
+    p.drop_audio(job, step)
+    left = {f.name for f in p.media_dir(job.id).iterdir() if f.name.startswith("forvo")}
+    assert left == set(job.audio[0]["files"].values())
+
+
+async def test_other_word_starts_a_fresh_list(forvo_pipeline):
+    p = forvo_pipeline
+    job = await waiting(p, "echar de menos = to miss")
+    job = p.commit_audio(job, await p.audio_more(job, 0), [11])
+    step = await p.audio_other_word(job, 0, "extrañar")
+    assert step.new_word and p.asked[-1] == "extrañar"
+    job = p.commit_audio(job, step, [21, 22, 23])
+    term = job.audio[0]
+    assert term["word"] == "extrañar" and len(term["batches"]) == 1 and term["album_ids"] == [21, 22, 23]
+    assert job.audio_files[0].startswith(f"forvo_extranar_{job.id}_")
+
+    step = await p.audio_other_word(job, 0, "despensa")  # Forvo has nothing
+    assert step.new_ids == [] and step.term["options"] == []
+    step = await p.audio_other_word(job, 0, "roto")  # Forvo fails
+    assert step.new_ids == [] and step.warnings == ["Audio: Forvo daily request limit reached"]
+
+
+async def test_stale_list_is_fetched_again(forvo_pipeline):
+    p = forvo_pipeline
+    job = await waiting(p)
+    audio = job.audio
+    audio[0]["fetched_at"] = "2026-01-01T00:00:00+00:00"
+    job = p.store.update(job.id, audio=audio)
+    p.link_version["v"] = 2
+    before = p.store.count_forvo_request()
+    step = await p.audio_more(job, 0)
+    assert p.asked == ["gato", "gato"] and p.store.count_forvo_request() == before + 2  # the refresh counted
+    name = step.term["files"][str(step.new_ids[0])]
+    assert (p.media_dir(job.id) / name).read_bytes().endswith(b"?v=2")
+
+
+async def test_refused_link_is_fetched_again_once(forvo_pipeline):
+    p = forvo_pipeline
+    job = await waiting(p)
+    p.expired.update(f"https://audio.test/gato/{u}.mp3?v=1" for u in ("cl1", "es1"))
+    p.link_version["v"] = 2
+    step = await p.audio_more(job, 0)
+    assert p.asked == ["gato", "gato"]
+    assert users(step.term, step.new_ids) == ["cl1", "es1", "mx1"] and step.warnings == []
+
+    # A link that stays refused after the refresh is left out.
+    p.expired.add("https://audio.test/gato/pe1.mp3?v=2")
+    job = p.commit_audio(job, step, [])
+    step = await p.audio_more(job, 0)
+    assert step.new_ids == [] and step.warnings == ["Audio: 1 recording(s) of “gato” could not be downloaded"]
+
+
+async def test_batches_and_tick_survive_a_restart(forvo_pipeline):
+    p = forvo_pipeline
+    job = await waiting(p)
+    job = p.audio_tick(p.commit_audio(job, await p.audio_more(job, 0), [5]), 0, 2)
+    reopened = JobStore(p.settings.db_path)
+    try:
+        assert reopened.get(job.id).audio == job.audio
+    finally:
+        reopened.close()
+
+
+@respx.mock
+async def test_points_are_given_when_the_note_is_added(forvo_pipeline):
+    p = forvo_pipeline
+    job = await waiting(p, "la alacena, la mesa = cupboard, table")
+    job = p.commit_audio(job, await p.audio_more(job, 0), [])  # alacena: More once, cl1 ticked
+    job = p.audio_tick(job, 1, 2)  # mesa: ar2
+    await p.choose(job, None)
+    anki_mock()
+    await p.try_add(job.id)
+    assert p.store.get(job.id).state is State.ADDED
+    scores = p.store.speaker_scores("es")
+    # alacena: ar1 ar2 ar3 passed, cl1 picked. mesa: ar2 picked.
+    assert scores == {"ar1": -1, "ar2": 0, "ar3": -1, "cl1": 1}
+    rows = {r["username"]: (r["picks"], r["passes"]) for r in p.store.speakers("es")}
+    assert rows == {"ar1": (0, 1), "ar2": (1, 1), "ar3": (0, 1), "cl1": (1, 0)}
+
+
+async def test_no_points_when_cancelled(forvo_pipeline):
+    p = forvo_pipeline
+    job = await waiting(p)
+    job = p.commit_audio(job, await p.audio_more(job, 0), [])
+    await p.cancel(job.id)
+    assert p.store.speakers("es") == []
+
+
+def test_scores_are_capped(tmp_path):
+    store = JobStore(tmp_path / "x.db")
+    store.mark_added(0, "es", [("a", 1)] * 40 + [("b", -1)] * 40, 36)
+    assert store.speaker_scores("es") == {"a": 36, "b": -36}
+    store.mark_added(0, "es", [("a", -1)] * 13, 36)
+    assert store.speaker_scores("es")["a"] == 23  # tier 1 again after 13 points
+    store.close()
 
 
 async def test_no_key_means_no_requests(make_pipeline):

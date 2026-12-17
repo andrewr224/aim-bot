@@ -244,8 +244,21 @@ class FakeBot:
     async def edit_message_reply_markup(self, *a, **k):
         return await self._call("edit_message_reply_markup", *a, **k)
 
+    async def edit_message_text(self, *a, **k):
+        return await self._call("edit_message_text", *a, **k)
+
+    async def delete_message(self, *a, **k):
+        return await self._call("delete_message", *a, **k)
+
+    async def send_audio(self, *a, **k):
+        return await self._call("send_audio", *a, **k)
+
     async def send_media_group(self, *a, **k):
-        return await self._call("send_media_group", *a, **k)
+        await self._call("send_media_group", *a, **k)
+        # One message per item, as Telegram does.
+        first = self.next_id
+        self.next_id += len(a[1]) - 1
+        return [SimpleNamespace(message_id=first + n) for n in range(len(a[1]))]
 
     async def send_photo(self, *a, **k):
         return await self._call("send_photo", *a, **k)
@@ -477,12 +490,12 @@ async def test_more_pictures_sends_the_next_batch(real_pipeline, picture_search)
 
     assert picture_search == [("cat", {"fake": {"offset": 2, "done": False}})]
     names = [name for name, _, _ in bot.calls]
-    assert names == ["send_media_group", "send_message", "edit_message_reply_markup"]
+    assert names == ["send_media_group", "send_message", "delete_message"]
     _, picker_args, picker_kwargs = bot.calls[1]
     assert "Searched: <i>cat</i>" in picker_args[1]
     assert keyboard_rows(picker_kwargs["reply_markup"])[0] == [f"pick:{job.id}:1:1", f"pick:{job.id}:1:2"]
-    # The old picker (message 50) loses its buttons.
-    assert bot.calls[2][1] == (1, 50) and bot.calls[2][2] == {"reply_markup": None}
+    # The old choice message (50) is deleted.
+    assert bot.calls[2][1] == (1, 50)
 
     job = p.store.get(job.id)
     assert job.image_batch == 1 and job.picker_message_id == bot.next_id - 1
@@ -627,4 +640,309 @@ async def test_pick_during_a_search_is_held_back(real_pipeline):
     p.busy.add(job.id)
     update, answers = tap(f"pick:{job.id}:0:1")
     await on_choice(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
-    assert answers == ["New pictures are on their way. Pick from those."]
+    assert answers == ["Just a moment, still fetching…"]
+
+
+# --- choosing the audio (PLAN.md §14) ---
+
+
+def recordings(word, n, start=1):
+    countries = ["Argentina", "Chile", "Spain", "Mexico", "Peru", "Uruguay", "Cuba"]
+    return [
+        {"id": start + k, "username": f"{word}{k + 1}", "country": countries[k % len(countries)],
+         "sex": "m" if k % 2 == 0 else "f", "rate": 10 - k, "num_votes": 0,
+         "pathmp3": f"https://audio.test/{word}/{k}.mp3"}
+        for k in range(n)
+    ]
+
+
+@pytest.fixture
+def forvo_fake(monkeypatch):
+    from anki_bot import forvo
+
+    asked = []
+
+    async def find(client, key, word):
+        asked.append(word)
+        return {"extrañar": recordings("ex", 2, 500), "nada": []}.get(word, recordings(word, 7, 900))
+
+    async def download(client, url):
+        return b"ID3" + url.encode()
+
+    monkeypatch.setattr(forvo, "find_recordings", find)
+    monkeypatch.setattr(forvo, "download", download)
+    return asked
+
+
+def audio_job(p, text="gato = cat", counts=(7,), state=None, picker_id=50):
+    """A job with audio state per term (first batch shown) and 2 pictures."""
+    from datetime import UTC, datetime
+
+    from anki_bot import audio as au
+    from anki_bot.pipeline import audio_files_of
+    from anki_bot.store import State
+
+    job = enriched_job(p, text)
+    terms = []
+    for (original, lookup), n in zip(job.terms, counts, strict=True):
+        term = au.new_term(lookup, au.rank(recordings(lookup[:2], n, 100 * (len(terms) + 1)), {}, "Argentina"),
+                           datetime.now(UTC).isoformat(timespec="seconds"))
+        batch = au.next_batch(term)
+        files = {}
+        for o in batch:
+            name = f"forvo_{o['id']}.mp3"
+            p._save(job.id, name, b"ID3")
+            files[str(o["id"])] = name
+        terms.append(au.add_batch(term, batch, files))
+    fields = {"audio": terms, "audio_files": audio_files_of(terms), "image_query": "cat",
+              "image_paging": {"fake": {"offset": 2, "done": True}}}
+    if state is not None:
+        fields.update(state=state, picker_message_id=picker_id)
+    return p.store.update(job.id, **fields)
+
+
+def buttons(markup):
+    return [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard]
+
+
+async def test_first_messages_audio_then_pictures_then_choice(real_pipeline):
+    from anki_bot.bot import process
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = audio_job(p, "la alacena, la mesa = cupboard, table", counts=(7, 1))
+    bot = FakeBot()
+    await process(bot, p, job)
+    names = [name for name, _, _ in bot.calls]
+    assert names == ["send_media_group", "send_audio", "send_media_group", "send_message"]
+
+    tracks = bot.calls[0][1][1]
+    assert [t.caption for t in tracks] == ["1 · al1 · 🇦🇷 Argentina · ♂", "2 · al2 · 🇨🇱 Chile · ♀", "3 · al3 · 🇪🇸 Spain · ♂"]
+    assert {(t.title, t.performer) for t in tracks[:1]} == {("la alacena", "al1")}
+    assert bot.calls[1][2]["title"] == "la mesa" and bot.calls[1][2]["caption"] == "1 · me1 · 🇦🇷 Argentina · ♂"
+
+    text, markup = bot.calls[3][1][1], bot.calls[3][2]["reply_markup"]
+    assert "🔊 <b>la alacena</b>: ✓ 1 · al1 🇦🇷" in text and "🔊 <b>la mesa</b>: ✓ 1 · me1 🇦🇷" in text
+    rows = buttons(markup)
+    assert rows[0] == [("🔊 la alacena", "noop")]
+    assert [b[0] for b in rows[1]] == ["✓ 1 al1 🇦🇷", "2 al2 🇨🇱", "3 al3 🇪🇸"]
+    assert rows[1][1][1] == f"aud:{job.id}:0:2"
+    assert [b[0] for b in rows[2]] == ["🔄 More audio", "🚫 No audio", "🔍 Other word…"]
+    assert rows[3] == [("🔊 la mesa", "noop")]
+    assert [b[0] for b in rows[5]] == ["🚫 No audio", "🔍 Other word…"]  # only one recording
+    assert rows[6] == [("🖼 Pictures", "noop")]
+    assert rows[7][0][1] == f"pick:{job.id}:0:1"
+
+    job = p.store.get(job.id)
+    assert job.state is State.AWAITING_CHOICE and job.picker_message_id == bot.next_id
+    assert [len(t["album_ids"]) for t in job.audio] == [3, 1]
+
+
+async def test_tick_moves_in_place(real_pipeline):
+    from anki_bot.bot import on_track
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = audio_job(p, state=State.AWAITING_CHOICE)
+    edits = []
+
+    update, answers = tap(f"aud:{job.id}:0:3")
+
+    async def edit_message_text(text, **kwargs):
+        edits.append((text, kwargs["reply_markup"]))
+
+    update.callback_query.edit_message_text = edit_message_text
+    await on_track(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    job = p.store.get(job.id)
+    assert job.audio_files == ["forvo_102.mp3"]
+    text, markup = edits[0]
+    assert "✓ 3 · ga3 🇪🇸" in text
+    assert [b[0] for b in buttons(markup)[0]] == ["1 ga1 🇦🇷", "2 ga2 🇨🇱", "✓ 3 ga3 🇪🇸"]
+
+
+async def test_no_audio_and_late_track_tap(real_pipeline):
+    from anki_bot.bot import on_no_audio, on_track
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = audio_job(p, state=State.AWAITING_CHOICE)
+    update, _ = tap(f"anone:{job.id}:0")
+    edits = []
+
+    async def edit_message_text(text, **kwargs):
+        edits.append(text)
+
+    update.callback_query.edit_message_text = edit_message_text
+    await on_no_audio(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    assert p.store.get(job.id).audio_files == [] and "🔊 <b>gato</b>: no audio" in edits[0]
+
+    p.store.update(job.id, state=State.READY)
+    update, answers = tap(f"aud:{job.id}:0:1")
+    await on_track(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    assert answers[0] == "This one is already handled."
+
+
+async def test_more_audio_appends_a_batch_and_moves_the_choice(real_pipeline, forvo_fake):
+    from anki_bot.bot import on_more_audio
+    from anki_bot.store import State
+
+    p = real_pipeline
+    p.settings = Settings.from_env({"DATA_DIR": str(p.settings.data_dir), "FORVO_API_KEY": "k"})
+    job = audio_job(p, state=State.AWAITING_CHOICE)
+    bot = FakeBot()
+    await on_more_audio(tap(f"amore:{job.id}:0")[0], SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    names = [name for name, _, _ in bot.calls]
+    assert names == ["send_media_group", "send_message", "delete_message"]
+    assert [t.caption.split(" · ")[0] for t in bot.calls[0][1][1]] == ["4", "5", "6"]
+    assert bot.calls[2][1] == (1, 50)
+
+    rows = buttons(bot.calls[1][2]["reply_markup"])
+    assert [b[0] for b in rows[0]] == ["1 ga1 🇦🇷", "2 ga2 🇨🇱", "3 ga3 🇪🇸"]
+    assert [b[0] for b in rows[1]] == ["✓ 4 ga4 🇲🇽", "5 ga5 🇵🇪", "6 ga6 🇺🇾"]
+    job = p.store.get(job.id)
+    assert job.picker_message_id == bot.next_id - 1 and job.audio[0]["album_ids"] == [101, 102, 103]
+    assert forvo_fake == []  # the list was fresh: no new Forvo request
+
+    # The last one, then nothing more.
+    await on_more_audio(tap(f"amore:{job.id}:0")[0], SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    bot = FakeBot()
+    await on_more_audio(tap(f"amore:{job.id}:0")[0], SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    assert bot.sent == [("send_message", "No more recordings of “gato”.")]
+
+
+async def test_other_word_reply_starts_fresh_numbering(real_pipeline, forvo_fake):
+    """The prompt works after a restart, and the new word's album is numbered from 1."""
+    from anki_bot.bot import on_other_word, on_text
+    from anki_bot.pipeline import Pipeline
+    from anki_bot.store import JobStore, State
+
+    p = real_pipeline
+    p.settings = Settings.from_env({"DATA_DIR": str(p.settings.data_dir), "FORVO_API_KEY": "k"})
+    job = audio_job(p, "echar de menos = to miss", state=State.AWAITING_CHOICE)
+    bot = FakeBot()
+    await on_other_word(tap(f"aword:{job.id}:0")[0], SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    (_, args, kwargs), = bot.calls
+    assert args[1] == "Which word should I look up on Forvo instead of “echar de menos”?"
+    prompt_id = bot.next_id
+
+    p.store.close()
+    p2 = Pipeline(p.settings, JobStore(p.settings.db_path), None, http=None)
+    p.store = p2.store
+    bot = FakeBot()
+    message = reply_message("extrañar", prompt_id, [])
+    await on_text(SimpleNamespace(effective_message=message), SimpleNamespace(bot=bot, bot_data={"pipeline": p2}))
+    assert forvo_fake == ["extrañar"]
+    assert [t.caption.split(" · ")[0] for t in bot.calls[0][1][1]] == ["1", "2"]
+    text = bot.calls[1][1][1]
+    assert "🔊 <b>echar de menos</b> → <i>extrañar</i>: ✓ 1 · ex1 🇦🇷" in text
+    job = p2.store.get(job.id)
+    assert job.audio[0]["word"] == "extrañar" and len(job.audio[0]["batches"]) == 1
+
+    # A word Forvo does not have: the old one stays.
+    sent = []
+    bot = FakeBot()
+    await on_text(SimpleNamespace(effective_message=reply_message("nada", prompt_id, sent)), SimpleNamespace(bot=bot, bot_data={"pipeline": p2}))
+    assert bot.sent == [("send_message", "No Forvo recording of “nada”.")]
+    assert p2.store.get(job.id).audio[0]["word"] == "extrañar"
+
+
+def test_choice_text_for_missing_recordings(real_pipeline):
+    from anki_bot import audio as au
+    from anki_bot.views import choice_message
+
+    p = real_pipeline
+    job = audio_job(p, "la alacena, la despensa", counts=(7, 0))
+    audio = job.audio
+    audio[1] = au.new_term("despensa", [], "x")
+    text, markup = choice_message(p.store.update(job.id, audio=audio))
+    assert "🔊 <b>la despensa</b>: No Forvo recording of “despensa”" in text
+    assert buttons(markup)[4] == [("🔍 Other word…", f"aword:{job.id}:1")]
+    audio[1] = au.new_term("despensa", [], "x", error="Forvo daily request limit reached")
+    text, _ = choice_message(p.store.update(job.id, audio=audio))
+    assert "🔊 <b>la despensa</b>: no recordings (Forvo daily request limit reached)" in text
+
+
+def test_choice_without_audio_has_no_audio_rows(real_pipeline):
+    from anki_bot.views import choice_message
+
+    job = enriched_job(real_pipeline)
+    text, markup = choice_message(job)
+    assert "🔊" not in text
+    assert buttons(markup)[0][0][1] == f"pick:{job.id}:0:1"
+
+
+def test_hidden_batch_button(real_pipeline):
+    from anki_bot import audio as au
+    from anki_bot.views import audio_rows
+
+    p = real_pipeline
+    job = audio_job(p, counts=(4,))
+    audio = job.audio
+    audio[0]["options"][3]["tier"] = -2  # ga4 is blocked
+    job = p.store.update(job.id, audio=audio)
+    rows = audio_rows(job)
+    assert [b.text for b in rows[1]] == ["👁 Show 1 hidden", "🚫 No audio", "🔍 Other word…"]
+    assert rows[1][0].callback_data == f"ahidden:{job.id}:0"
+    audio[0] = au.add_batch(audio[0], au.next_batch(audio[0], hidden=True), {"103": "x.mp3"})
+    rows = audio_rows(p.store.update(job.id, audio=audio))
+    assert rows[1][0].text == "✓ 4 ⛔ ga4 🇲🇽"  # the tick moves to the new batch
+
+
+async def test_speakers_list_and_buttons(real_pipeline):
+    from anki_bot.bot import cmd_speakers, on_speaker_button
+
+    p = real_pipeline
+    sent = []
+
+    async def reply_text(text, **kwargs):
+        sent.append((text, kwargs.get("reply_markup")))
+
+    update = SimpleNamespace(effective_message=SimpleNamespace(reply_text=reply_text))
+    context = SimpleNamespace(bot_data={"pipeline": p})
+    await cmd_speakers(update, context)
+    assert sent[0] == ("No speaker ratings yet. They are learned from the recordings you pick.", None)
+
+    p.store.mark_added(0, "es", [("Orphneus", 1)] * 30 + [("meh", -1)] * 13 + [("new", 1)], 36)
+    sent.clear()
+    await cmd_speakers(update, context)
+    text, markup = sent[0]
+    assert text.splitlines()[:7] == [
+        "<b>Spanish</b>",
+        "<i>⭐⭐ Top</i>",
+        "Orphneus: +30 · 30 picked · 0 passed",
+        "<i>Neutral</i>",
+        "new: +1 · 1 picked · 0 passed",
+        "<i>▾ Disliked</i>",
+        "meh: -13 · 0 picked · 13 passed",
+    ]
+    meh = next(r for r in p.store.speakers() if r["username"] == "meh")
+    assert buttons(markup)[2] == [("⭐ meh", f"spk:p:{meh['id']}"), ("⛔ Block", f"spk:b:{meh['id']}"), ("↺ Reset", f"spk:r:{meh['id']}")]
+
+    edits = []
+    update, answers = tap(f"spk:b:{meh['id']}")
+
+    async def edit_message_text(text, **kwargs):
+        edits.append(text)
+
+    update.callback_query.edit_message_text = edit_message_text
+    await on_speaker_button(update, context)
+    assert answers == ["meh blocked"]
+    row = p.store.speaker(meh["id"])
+    assert (row["score"], row["picks"], row["passes"]) == (-24, 0, 13)
+    assert "<i>⛔ Hidden</i>\nmeh: -24" in edits[0]
+
+
+async def test_tap_on_the_ticked_track_changes_nothing(real_pipeline):
+    from anki_bot.bot import on_track
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = audio_job(p, state=State.AWAITING_CHOICE)
+    update, answers = tap(f"aud:{job.id}:0:1")
+
+    async def no_edit(*args, **kwargs):
+        raise AssertionError("nothing changed, so nothing to edit")
+
+    update.callback_query.edit_message_text = no_edit
+    await on_track(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    assert answers == [None]

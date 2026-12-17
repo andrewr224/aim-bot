@@ -41,7 +41,7 @@ UNFINISHED = (
 )
 
 # Job attributes stored as JSON text in a column named <attribute>_json.
-JSON_FIELDS = ("terms", "audio_files", "image_candidates", "warnings", "image_paging", "seen_urls")
+JSON_FIELDS = ("terms", "audio_files", "image_candidates", "warnings", "image_paging", "seen_urls", "audio")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     image_batch           INTEGER NOT NULL DEFAULT 0,
     picker_message_id     INTEGER,
     query_prompt_message_id INTEGER,
+    audio_json            TEXT NOT NULL DEFAULT '[]',
     allow_duplicate       INTEGER NOT NULL DEFAULT 0,
     warnings_json         TEXT NOT NULL DEFAULT '[]',
     state                 TEXT NOT NULL,
@@ -74,7 +75,23 @@ CREATE TABLE IF NOT EXISTS forvo_usage (
     day      TEXT PRIMARY KEY,  -- Forvo's day, which starts at 22:00 UTC
     requests INTEGER NOT NULL
 );
-PRAGMA user_version = 3;
+CREATE TABLE IF NOT EXISTS speakers (  -- PLAN.md §14.3
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,  -- for button data
+    language   TEXT NOT NULL,
+    username   TEXT NOT NULL,
+    score      INTEGER NOT NULL DEFAULT 0,
+    picks      INTEGER NOT NULL DEFAULT 0,
+    passes     INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    UNIQUE (language, username)
+);
+CREATE TABLE IF NOT EXISTS prompts (  -- ForceReply prompts other than the picture search
+    message_id INTEGER PRIMARY KEY,
+    job_id     INTEGER NOT NULL,
+    kind       TEXT NOT NULL,  -- "audio_word"
+    term       INTEGER NOT NULL
+);
+PRAGMA user_version = 4;
 """
 
 # Columns added after version 2, for databases created before them (PLAN.md §13).
@@ -85,6 +102,7 @@ ADDED_COLUMNS = {
     "image_batch": "INTEGER NOT NULL DEFAULT 0",
     "picker_message_id": "INTEGER",
     "query_prompt_message_id": "INTEGER",
+    "audio_json": "TEXT NOT NULL DEFAULT '[]'",
 }
 
 
@@ -107,6 +125,9 @@ class Job:
     image_batch: int  # which batch of pictures the picker shows; in the button data
     picker_message_id: int | None  # the message with the picture buttons
     query_prompt_message_id: int | None  # the "What should I search for?" prompt
+    # Per term, the recordings, batches shown and the tick (audio.py). Empty for
+    # jobs from before m12, and when Forvo is not set up.
+    audio: list[dict[str, Any]]
     allow_duplicate: bool
     warnings: list[str]  # shown in the summary, e.g. a failed image provider
     state: State
@@ -211,6 +232,78 @@ class JobStore:
             (message_id, message_id),
         ).fetchone()
         return Job.from_row(row) if row else None
+
+    def add_prompt(self, message_id: int, job_id: int, kind: str, term: int) -> None:
+        self._db.execute(
+            "INSERT OR REPLACE INTO prompts (message_id, job_id, kind, term) VALUES (?, ?, ?, ?)",
+            (message_id, job_id, kind, term),
+        )
+
+    def find_prompt(self, message_id: int) -> tuple[Job, str, int] | None:
+        """(job, kind, term) for a prompt message, if it is one."""
+        row = self._db.execute(
+            "SELECT job_id, kind, term FROM prompts WHERE message_id = ?", (message_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        job = self.get(row["job_id"])
+        return (job, row["kind"], row["term"]) if job else None
+
+    # --- speakers (PLAN.md §14.3) ---
+
+    def speaker_scores(self, language: str) -> dict[str, int]:
+        rows = self._db.execute(
+            "SELECT username, score FROM speakers WHERE language = ?", (language,)
+        ).fetchall()
+        return {r["username"]: r["score"] for r in rows}
+
+    def speakers(self, language: str | None = None) -> list[sqlite3.Row]:
+        sql = "SELECT * FROM speakers"
+        params: tuple = ()
+        if language is not None:
+            sql += " WHERE language = ?"
+            params = (language,)
+        return self._db.execute(sql + " ORDER BY score DESC, username", params).fetchall()
+
+    def speaker(self, speaker_id: int) -> sqlite3.Row | None:
+        return self._db.execute("SELECT * FROM speakers WHERE id = ?", (speaker_id,)).fetchone()
+
+    def set_speaker_score(self, speaker_id: int, score: int) -> sqlite3.Row | None:
+        """A manual change from /speakers: picks and passes stay as they are."""
+        self._db.execute(
+            "UPDATE speakers SET score = ?, updated_at = ? WHERE id = ?", (score, _now(), speaker_id)
+        )
+        return self.speaker(speaker_id)
+
+    def mark_added(self, job_id: int, language: str, changes: list[tuple[str, int]], cap: int) -> None:
+        """ADDED and the speaker points, in one transaction (PLAN.md §14.3).
+
+        ``changes`` holds (username, +1 or −1) per term; a speaker can appear once per term.
+        """
+        now = _now()
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            self._db.execute(
+                "UPDATE jobs SET state = ?, error = NULL, updated_at = ? WHERE id = ?",
+                (State.ADDED.value, now, job_id),
+            )
+            for username, delta in changes:
+                self._db.execute(
+                    "INSERT INTO speakers (language, username, score, picks, passes, updated_at)"
+                    " VALUES (?, ?, MAX(-?, MIN(?, ?)), ?, ?, ?)"
+                    " ON CONFLICT(language, username) DO UPDATE SET"
+                    "  score = MAX(-?, MIN(?, score + ?)),"
+                    "  picks = picks + excluded.picks, passes = passes + excluded.passes,"
+                    "  updated_at = excluded.updated_at",
+                    (
+                        language, username, cap, cap, delta, int(delta > 0), int(delta < 0), now,
+                        cap, cap, delta,
+                    ),
+                )
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
 
     def count_forvo_request(self, now: datetime | None = None) -> int:
         """Record one Forvo API request; returns the number made so far in Forvo's day."""

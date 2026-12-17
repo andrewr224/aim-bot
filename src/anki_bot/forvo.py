@@ -1,9 +1,8 @@
 """Pronunciations from Forvo (PLAN.md §4.2).
 
 One request per term: the whole lookup form ("echar de menos", "alacena").
-Recordings from the preferred country win; within a group the highest rate,
-then the most votes, wins. The mp3 is downloaded at once because its link
-expires after about two hours.
+Every recording is returned; audio.rank orders them (PLAN.md §14). The mp3
+links expire after about two hours, so a list older than that is fetched again.
 
 The API key is part of the URL path. Never log a request URL or an
 httpx error from here: both would contain the key.
@@ -12,7 +11,6 @@ httpx error from here: both would contain the key.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from urllib.parse import quote
 
 import httpx
@@ -25,6 +23,7 @@ API_URL = (
     "https://apifree.forvo.com/key/{key}/format/json/action/word-pronunciations"
     "/word/{word}/language/es/order/rate-desc"
 )
+LANGUAGE = "es"  # the speaker ratings are kept per language
 DAILY_LIMIT = 500
 WARN_ABOVE = 450
 
@@ -33,36 +32,21 @@ class ForvoError(RuntimeError):
     """The request failed. str(error) is safe to show the user and contains no key."""
 
 
-@dataclass(frozen=True)
-class Recording:
-    mp3_url: str
-    country: str
-    username: str
-    rate: int
-    num_votes: int
-
-
-def pick(items: list[dict], preferred_country: str) -> Recording | None:
-    """The best recording from the preferred country, else the best overall.
-
-    Ties keep Forvo's own order (rate-desc), since max() returns the first maximum.
-    """
-    recordings = [
-        Recording(
-            mp3_url=i["pathmp3"],
-            country=i.get("country") or "",
-            username=i.get("username") or "",
-            rate=int(i.get("rate") or 0),
-            num_votes=int(i.get("num_votes") or 0),
-        )
+def recordings(items: list[dict]) -> list[dict]:
+    """The usable recordings of a word-pronunciations reply, as plain dicts."""
+    return [
+        {
+            "id": int(i["id"]),
+            "username": i.get("username") or "",
+            "country": i.get("country") or "",
+            "sex": i.get("sex") or "",
+            "rate": int(i.get("rate") or 0),
+            "num_votes": int(i.get("num_votes") or 0),
+            "pathmp3": i["pathmp3"],
+        }
         for i in items
-        if i.get("pathmp3")
+        if i.get("pathmp3") and i.get("id") is not None
     ]
-    if not recordings:
-        return None
-    wanted = preferred_country.strip().casefold()
-    preferred = [r for r in recordings if r.country.casefold() == wanted]
-    return max(preferred or recordings, key=lambda r: (r.rate, r.num_votes))
 
 
 def _error_message(response: httpx.Response) -> str:
@@ -80,13 +64,12 @@ def _error_message(response: httpx.Response) -> str:
     return f"Forvo failed ({response.status_code})"
 
 
-async def find_recording(
-    client: httpx.AsyncClient, api_key: str, word: str, preferred_country: str
-) -> Recording | None:
+async def find_recordings(client: httpx.AsyncClient, api_key: str, word: str) -> list[dict]:
+    """Every usable recording of ``word``, in Forvo's order (best rated first)."""
     url = API_URL.format(key=quote(api_key, safe=""), word=quote(word, safe=""))
     try:
         response = await net.get(client, url)
-        return pick(response.json()["items"], preferred_country)
+        return recordings(response.json()["items"])
     except httpx.HTTPStatusError as exc:
         raise ForvoError(_error_message(exc.response)) from None
     except httpx.TransportError:
@@ -97,11 +80,18 @@ async def find_recording(
         raise ForvoError("Forvo sent an unexpected reply") from None
 
 
-async def download(client: httpx.AsyncClient, recording: Recording) -> bytes:
+class LinkExpired(ForvoError):
+    """The mp3 link is no longer valid (403 or 404): fetch the list again."""
+
+
+async def download(client: httpx.AsyncClient, mp3_url: str) -> bytes:
     try:
-        response = await net.get(client, recording.mp3_url)
+        response = await net.get(client, mp3_url)
     except httpx.HTTPStatusError as exc:
-        raise ForvoError(f"Forvo download failed ({exc.response.status_code})") from None
+        status = exc.response.status_code
+        if status in (403, 404):
+            raise LinkExpired(f"Forvo download failed ({status})") from None
+        raise ForvoError(f"Forvo download failed ({status})") from None
     except httpx.TransportError:
         raise ForvoError("Forvo download could not be reached") from None
     except httpx.HTTPError:

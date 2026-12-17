@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import logging
 from collections.abc import Awaitable
+from dataclasses import replace
 
 from telegram import (
     Bot,
@@ -16,6 +17,7 @@ from telegram import (
     ForceReply,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputMediaAudio,
     InputMediaPhoto,
     Message,
     ReplyParameters,
@@ -34,11 +36,20 @@ from telegram.ext import (
     filters,
 )
 
+from . import audio as au
 from . import net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_setup
 from .config import Settings
 from .parser import HELP_TEXT, Entry, ParseError, parse_entry
-from .pipeline import DuplicateFound, Match, Pipeline, format_summary, pictures_exhausted
+from .pipeline import DuplicateFound, Match, Pipeline, format_summary
+from .views import (
+    audio_caption,
+    choice_message,
+    format_entry,  # noqa: F401  (used by tests)
+    picker_keyboard,  # noqa: F401  (used by tests)
+    speakers_view,
+    term_label,
+)
 from .store import UNFINISHED, Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError
 
@@ -51,6 +62,7 @@ COMMANDS = [
     BotCommand("queue", "Jobs that are not finished"),
     BotCommand("retry", "Add the waiting notes now"),
     BotCommand("cancel", "Cancel a job: /cancel <id>"),
+    BotCommand("speakers", "Forvo speaker ratings"),
 ]
 
 STATE_LABELS = {
@@ -64,40 +76,6 @@ STATE_LABELS = {
     State.CANCELLED: "cancelled",
     State.FAILED: "failed",
 }
-
-
-def format_entry(entry: Entry, translation: str, source: str) -> str:
-    lines = [f"<b>Word:</b> {html.escape(entry.word)}"]
-    for term in entry.terms:
-        lines.append(f"• {html.escape(term.original)} → lookup <i>{html.escape(term.lookup)}</i>")
-    lines.append(f"<b>Translation:</b> {html.escape(translation)} <i>({source})</i>")
-    return "\n".join(lines)
-
-
-def picker_keyboard(job_id: int, batch: int, n_candidates: int, *, more: bool) -> InlineKeyboardMarkup:
-    """[1]–[4], Skip, then More pictures (unless nothing is left) and Search for…
-
-    The picture buttons carry the batch number, so a late tap on an older
-    picker cannot pick a picture from the newest batch.
-    """
-    rows = []
-    if n_candidates:
-        rows.append(
-            [
-                InlineKeyboardButton(str(i), callback_data=f"pick:{job_id}:{batch}:{i}")
-                for i in range(1, n_candidates + 1)
-            ]
-        )
-        rows.append([InlineKeyboardButton("Skip", callback_data=f"skip:{job_id}")])
-    else:
-        rows.append(
-            [InlineKeyboardButton("Skip → add without picture", callback_data=f"skip:{job_id}")]
-        )
-    search = [InlineKeyboardButton("🔍 Search for…", callback_data=f"search:{job_id}")]
-    if more:
-        search.insert(0, InlineKeyboardButton("🔄 More pictures", callback_data=f"more:{job_id}"))
-    rows.append(search)
-    return InlineKeyboardMarkup(rows)
 
 
 def duplicate_keyboard(job_id: int) -> InlineKeyboardMarkup:
@@ -163,6 +141,11 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     pipeline: Pipeline = context.bot_data["pipeline"]
     replied = message.reply_to_message
     if replied is not None:
+        prompt = pipeline.store.find_prompt(replied.message_id)
+        if prompt is not None:
+            job, _, index = prompt
+            await on_word_reply(context.bot, pipeline, job, index, message)
+            return
         job = pipeline.store.find_by_message(replied.message_id)
         if job is not None:
             await on_search_reply(context.bot, pipeline, job, message)
@@ -246,7 +229,17 @@ async def _process(bot: Bot, pipeline: Pipeline, job_id: int) -> None:
 
 
 async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
-    """The first picker for an ENRICHED job; then it waits in AWAITING_CHOICE."""
+    """The first messages for an ENRICHED job: an audio album per term, the
+    picture album, then the choice message. The job then waits in AWAITING_CHOICE."""
+    terms = [dict(term) for term in job.audio]
+    for index, term in enumerate(terms):
+        if term["batches"]:
+            try:
+                term["album_ids"] = await send_audio_album(
+                    bot, pipeline, job, index, term, term["batches"][0], 1
+                )
+            except BadRequest as exc:
+                log.warning("job %s: Telegram refused the recordings: %s", job.id, exc)
     candidates = job.image_candidates
     warnings = list(job.warnings)
     try:
@@ -256,17 +249,14 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
         log.warning("job %s: Telegram refused the pictures: %s", job.id, exc)
         candidates = []
         warnings.append(f"Pictures: Telegram refused them ({exc})")
+    shown = replace(job, audio=terms, image_candidates=candidates, warnings=warnings)
+    text, markup = choice_message(shown)
     picker = await bot.send_message(
-        job.chat_id,
-        picker_text(job, warnings, job.image_query, bool(candidates)),
-        parse_mode="HTML",
-        reply_markup=picker_keyboard(
-            job.id, job.image_batch, len(candidates), more=not pictures_exhausted(job)
-        ),
-        reply_parameters=reply_to(job),
+        job.chat_id, text, parse_mode="HTML", reply_markup=markup, reply_parameters=reply_to(job)
     )
     pipeline.store.transition(
-        job.id, State.ENRICHED, State.AWAITING_CHOICE, picker_message_id=picker.message_id
+        job.id, State.ENRICHED, State.AWAITING_CHOICE,
+        picker_message_id=picker.message_id, audio=terms, image_candidates=candidates, warnings=warnings,
     )
 
 
@@ -284,21 +274,80 @@ async def send_album(bot: Bot, job: Job, candidates: list[dict], data: list[byte
         )
 
 
-def picker_text(job: Job, warnings: list[str], query: str | None, has_pictures: bool) -> str:
-    text = format_entry(job.entry, job.translation, job.translation_source)
-    for warning in warnings:
-        text += f"\n⚠️ {html.escape(warning)}"
-    if query:
-        text += f"\n\nSearched: <i>{html.escape(query)}</i>"
-    text += "\n\nPick a picture:" if has_pictures else "\n\nNo pictures to show."
-    return text
+async def send_audio_album(
+    bot: Bot, pipeline: Pipeline, job: Job, index: int, term: dict, ids: list[int], first: int
+) -> list[int]:
+    """Recordings ``ids`` of term ``index`` as one album (a single one as plain audio),
+    numbered from ``first``. Returns the message ids."""
+    folder = pipeline.media_dir(job.id)
+    title = term_label(job, index)
+    tracks = []
+    for number, recording_id in enumerate(ids, start=first):
+        option = au.option(term, recording_id)
+        tracks.append(
+            InputMediaAudio(
+                (folder / term["files"][str(recording_id)]).read_bytes(),
+                caption=audio_caption(number, option),
+                title=title,
+                performer=option["username"],
+                filename=f"{number}-{option['username']}.mp3",
+            )
+        )
+    if len(tracks) > 1:
+        messages = await bot.send_media_group(job.chat_id, tracks, reply_parameters=reply_to(job))
+        return [m.message_id for m in messages]
+    t = tracks[0]
+    message = await bot.send_audio(
+        job.chat_id, t.media, caption=t.caption, title=t.title, performer=t.performer,
+        filename=t.media.filename, reply_parameters=reply_to(job),
+    )
+    return [message.message_id]
+
+
+async def replace_choice(bot: Bot, pipeline: Pipeline, job: Job) -> None:
+    """Send the choice message again at the bottom, below the newest album, and
+    delete the old one (or, if Telegram won't delete it, take its buttons away)."""
+    text, markup = choice_message(job)
+    old = job.picker_message_id
+    try:
+        message = await bot.send_message(
+            job.chat_id, text, parse_mode="HTML", reply_markup=markup, reply_parameters=reply_to(job)
+        )
+    except TelegramError as exc:
+        log.warning("job %s: could not send the choice message again: %s", job.id, exc)
+        if old:  # keep the old one, brought up to date
+            await best_effort(
+                bot.edit_message_text(text, job.chat_id, old, parse_mode="HTML", reply_markup=markup),
+                "update the choice message",
+            )
+        return
+    pipeline.store.update(job.id, picker_message_id=message.message_id)
+    if old:
+        await drop_message(bot, job.chat_id, old)
+
+
+async def drop_message(bot: Bot, chat_id: int, message_id: int) -> None:
+    try:
+        await bot.delete_message(chat_id, message_id)
+    except TelegramError as exc:
+        log.info("could not delete message %s (%s); removing its buttons", message_id, exc)
+        await best_effort(bot.edit_message_reply_markup(chat_id, message_id, reply_markup=None), "remove old buttons")
+
+
+async def refresh_choice(query, job: Job) -> None:
+    """Show a tick or No audio in place."""
+    text, markup = choice_message(job)
+    await best_effort(query.edit_message_text(text, parse_mode="HTML", reply_markup=markup), "update the choice")
 
 
 # --- more pictures (PLAN.md §13): AWAITING_CHOICE → AWAITING_CHOICE ---
 
 SEARCH_PROMPT = "What should I search for?"
 SEARCH_PLACEHOLDER = "e.g. kitchen cupboard"
+WORD_PROMPT = "Which word should I look up on Forvo instead of “{word}”?"
+WORD_PLACEHOLDER = "e.g. extrañar"
 MAX_QUERY_LENGTH = 100
+BUSY = "Just a moment, still fetching…"
 
 
 async def on_more(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -308,14 +357,36 @@ async def on_more(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     pipeline: Pipeline = context.bot_data["pipeline"]
     job = pipeline.store.get(job_id)
     if job is None or job.state is not State.AWAITING_CHOICE or not job.image_query:
-        await best_effort(query.answer("This one is already handled."), "answer a late tap")
-        await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+        await already_handled(query)
         return
     if job.id in pipeline.busy:
-        await best_effort(query.answer("Still looking for pictures…"), "answer a tap")
+        await best_effort(query.answer(BUSY), "answer a tap")
         return
     await best_effort(query.answer("Looking for more pictures…"), "answer the tap")
     await show_new_pictures(context.bot, pipeline, job.id, None)
+
+
+async def already_handled(query) -> None:
+    await best_effort(query.answer("This one is already handled."), "answer a late tap")
+    await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+
+
+async def ask_for_text(
+    bot: Bot, job: Job, prompt: str, placeholder: str
+) -> Message | None:
+    """A ForceReply prompt under the choice message."""
+    try:
+        return await bot.send_message(
+            job.chat_id,
+            prompt,
+            reply_markup=ForceReply(input_field_placeholder=placeholder),
+            reply_parameters=ReplyParameters(
+                job.picker_message_id or job.message_id, allow_sending_without_reply=True
+            ),
+        )
+    except TelegramError as exc:
+        log.warning("job %s: could not ask for text: %s", job.id, exc)
+        return None
 
 
 async def on_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -325,25 +396,18 @@ async def on_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     pipeline: Pipeline = context.bot_data["pipeline"]
     job = pipeline.store.get(job_id)
     if job is None or job.state is not State.AWAITING_CHOICE:
-        await best_effort(query.answer("This one is already handled."), "answer a late tap")
-        await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+        await already_handled(query)
         return
     await best_effort(query.answer(), "answer the tap")
-    try:
-        prompt = await context.bot.send_message(
-            job.chat_id,
-            SEARCH_PROMPT,
-            reply_markup=ForceReply(input_field_placeholder=SEARCH_PLACEHOLDER),
-            reply_parameters=ReplyParameters(
-                job.picker_message_id or job.message_id, allow_sending_without_reply=True
-            ),
+    prompt = await ask_for_text(context.bot, job, SEARCH_PROMPT, SEARCH_PLACEHOLDER)
+    if prompt is not None:
+        pipeline.store.transition(
+            job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, query_prompt_message_id=prompt.message_id
         )
-    except TelegramError as exc:
-        log.warning("job %s: could not ask for a search: %s", job.id, exc)
-        return
-    pipeline.store.transition(
-        job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, query_prompt_message_id=prompt.message_id
-    )
+
+
+def reply_words(message: Message) -> str:
+    return " ".join(message.text.split())[:MAX_QUERY_LENGTH]
 
 
 async def on_search_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Message) -> None:
@@ -351,12 +415,12 @@ async def on_search_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Messa
     if job.state is not State.AWAITING_CHOICE:
         await message.reply_text(f"{job.word} is already {STATE_LABELS[job.state]}.")
         return
-    words = " ".join(message.text.split())[:MAX_QUERY_LENGTH]
+    words = reply_words(message)
     if not words:
         await message.reply_text("Send the words to search for as a reply to that message.")
         return
     if job.id in pipeline.busy:
-        await message.reply_text("Still looking for pictures. Try again in a moment.")
+        await message.reply_text("Still fetching. Try again in a moment.")
         return
     log.info("job %s: new picture search %r", job.id, words)
     await show_new_pictures(bot, pipeline, job.id, words)
@@ -364,7 +428,7 @@ async def on_search_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Messa
 
 async def show_new_pictures(bot: Bot, pipeline: Pipeline, job_id: int, query: str | None) -> None:
     """Search a new batch (``query`` None = more of the same) and show it as a new
-    album and picker. The old picker loses its buttons once the new one is saved."""
+    album and choice message. The old choice message goes once the new one is saved."""
     pipeline.busy.add(job_id)
     try:
         await _show_new_pictures(bot, pipeline, pipeline.store.get(job_id), query)
@@ -389,28 +453,24 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
         await notify(bot, job, text + problems)
         if batch.exhausted and not batch.new_query and job.picker_message_id:
             # Leave the other buttons, but More pictures would only say this again.
+            _, markup = choice_message(replace(job, image_paging=batch.paging))
             await best_effort(
-                bot.edit_message_reply_markup(
-                    job.chat_id,
-                    job.picker_message_id,
-                    reply_markup=picker_keyboard(
-                        job.id, job.image_batch, len(job.image_candidates), more=False
-                    ),
-                ),
+                bot.edit_message_reply_markup(job.chat_id, job.picker_message_id, reply_markup=markup),
                 "hide More pictures",
             )
         return
 
     warnings = list(job.warnings)
     warnings += [w for w in (f"Pictures: {p}" for p in batch.problems) if w not in warnings]
+    shown = replace(
+        job, image_candidates=batch.candidates, image_batch=batch.number, image_query=batch.query,
+        image_paging=batch.paging, warnings=warnings,
+    )
+    text, markup = choice_message(shown)
     try:
         await send_album(bot, job, batch.candidates, pipeline.candidate_data_of(job.id, batch.candidates))
         picker = await bot.send_message(
-            job.chat_id,
-            picker_text(job, warnings, batch.query, True),
-            parse_mode="HTML",
-            reply_markup=picker_keyboard(job.id, batch.number, len(batch.candidates), more=not batch.exhausted),
-            reply_parameters=reply_to(job),
+            job.chat_id, text, parse_mode="HTML", reply_markup=markup, reply_parameters=reply_to(job)
         )
     except TelegramError as exc:
         log.warning("job %s: could not send the new pictures: %s", job.id, exc)
@@ -418,11 +478,146 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
         await notify(bot, job, f"⚠️ Telegram did not take the new pictures ({exc}). Try again.")
         return
     if pipeline.commit_pictures(job, batch, picker.message_id):
-        old = job.picker_message_id
+        if job.picker_message_id:
+            await drop_message(bot, job.chat_id, job.picker_message_id)
     else:  # cancelled while searching
-        old = picker.message_id
-    if old:
-        await best_effort(bot.edit_message_reply_markup(job.chat_id, old, reply_markup=None), "remove old buttons")
+        await best_effort(
+            bot.edit_message_reply_markup(job.chat_id, picker.message_id, reply_markup=None), "remove buttons"
+        )
+
+
+# --- choosing the audio (PLAN.md §14): AWAITING_CHOICE → AWAITING_CHOICE ---
+
+
+def audio_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """(query, pipeline, job, term index, rest of the data) for an audio button."""
+    query = update.callback_query
+    _, job_id, index, *rest = query.data.split(":")
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    return query, pipeline, pipeline.store.get(int(job_id)), int(index), rest
+
+
+async def check_audio_tap(query, pipeline: Pipeline, job: Job | None, index: int) -> bool:
+    if job is None or job.state is not State.AWAITING_CHOICE or not 0 <= index < len(job.audio):
+        await already_handled(query)
+        return False
+    if job.id in pipeline.busy:
+        await best_effort(query.answer(BUSY), "answer a tap")
+        return False
+    return True
+
+
+async def on_track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A track button: move the tick. The picture tap still approves the note."""
+    query, pipeline, job, index, rest = audio_tap(update, context)
+    if not await check_audio_tap(query, pipeline, job, index):
+        return
+    if au.ticked_track(job.audio[index]) == int(rest[0]):  # already ticked: nothing to redraw
+        await best_effort(query.answer(), "answer the tap")
+        return
+    updated = pipeline.audio_tick(job, index, int(rest[0]))
+    if updated is None:
+        await already_handled(query)
+        return
+    await best_effort(query.answer(), "answer the tap")
+    await refresh_choice(query, updated)
+
+
+async def on_no_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query, pipeline, job, index, _ = audio_tap(update, context)
+    if not await check_audio_tap(query, pipeline, job, index):
+        return
+    updated = pipeline.audio_none(job, index)
+    if updated is None:
+        await already_handled(query)
+        return
+    await best_effort(query.answer(), "answer the tap")
+    await refresh_choice(query, updated)
+
+
+async def on_more_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """🔄 More audio, or 👁 Show hidden: the next batch as a new album below the others."""
+    query, pipeline, job, index, _ = audio_tap(update, context)
+    if not await check_audio_tap(query, pipeline, job, index):
+        return
+    hidden = query.data.startswith("ahidden:")
+    await best_effort(query.answer("Fetching more recordings…"), "answer the tap")
+    await run_audio_step(
+        context.bot, pipeline, job.id, index, lambda j: pipeline.audio_more(j, index, hidden=hidden)
+    )
+
+
+async def on_other_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """🔍 Other word…: ask which word to look up; the reply to the prompt is it."""
+    query, pipeline, job, index, _ = audio_tap(update, context)
+    if not await check_audio_tap(query, pipeline, job, index):
+        return
+    await best_effort(query.answer(), "answer the tap")
+    prompt = await ask_for_text(
+        context.bot, job, WORD_PROMPT.format(word=job.audio[index]["word"]), WORD_PLACEHOLDER
+    )
+    if prompt is not None:
+        pipeline.store.add_prompt(prompt.message_id, job.id, "audio_word", index)
+
+
+async def on_word_reply(bot: Bot, pipeline: Pipeline, job: Job, index: int, message: Message) -> None:
+    if job.state is not State.AWAITING_CHOICE or not 0 <= index < len(job.audio):
+        await message.reply_text(f"{job.word} is already {STATE_LABELS[job.state]}.")
+        return
+    word = reply_words(message)
+    if not word:
+        await message.reply_text("Send the word as a reply to that message.")
+        return
+    if job.id in pipeline.busy:
+        await message.reply_text("Still fetching. Try again in a moment.")
+        return
+    log.info("job %s: other Forvo word %r for term %s", job.id, word, index)
+    await run_audio_step(bot, pipeline, job.id, index, lambda j: pipeline.audio_other_word(j, index, word))
+
+
+async def run_audio_step(bot: Bot, pipeline: Pipeline, job_id: int, index: int, make_step) -> None:
+    """Fetch a batch of recordings, send it as an album, save it, and move the
+    choice message below it. Nothing is saved if Telegram does not take the album."""
+    pipeline.busy.add(job_id)
+    try:
+        job = pipeline.store.get(job_id)
+        if job is None or job.state is not State.AWAITING_CHOICE:
+            return
+        try:
+            step = await make_step(job)
+        except Exception as exc:
+            log.exception("job %s: fetching recordings failed", job.id)
+            await notify(bot, job, f"⚠️ Fetching the recordings failed: {exc}")
+            return
+        warnings = "".join(f"\n⚠️ {w}" for w in step.warnings)
+        word = step.term["word"]
+        if not step.new_ids:
+            if not step.new_word:
+                text = f"No more recordings of “{word}”."
+            elif step.term["error"]:
+                text = f"Forvo could not look up “{word}”."
+            else:
+                text = f"No Forvo recording of “{word}”."
+            await notify(bot, job, text + warnings)
+            return
+        first = 1 if step.new_word else len(au.shown(job.audio[index])) + 1
+        try:
+            album_ids = await send_audio_album(bot, pipeline, job, index, step.term, step.new_ids, first)
+        except TelegramError as exc:
+            log.warning("job %s: could not send the recordings: %s", job.id, exc)
+            pipeline.drop_audio(job, step)
+            await notify(bot, job, f"⚠️ Telegram did not take the recordings ({exc}). Try again.")
+            return
+        updated = pipeline.commit_audio(job, step, album_ids)
+        if updated is not None:
+            await replace_choice(bot, pipeline, updated)
+    finally:
+        pipeline.busy.discard(job_id)
+
+
+async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A label button (🔊 term, 🖼 Pictures)."""
+    await best_effort(update.callback_query.answer(), "answer a label tap")
 
 
 # --- choice: AWAITING_CHOICE → READY → ADDED ---
@@ -435,7 +630,7 @@ async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     pipeline: Pipeline = context.bot_data["pipeline"]
     job = pipeline.store.get(int(job_id))
     if job is not None and job.id in pipeline.busy and job.state is State.AWAITING_CHOICE:
-        await best_effort(query.answer("New pictures are on their way. Pick from those."), "answer a tap")
+        await best_effort(query.answer(BUSY), "answer a tap")
         return
 
     # pick:<job>:<batch>:<n>, or pick:<job>:<n> from a picker sent before batches existed.
@@ -585,6 +780,35 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await message.reply_text(text)
 
 
+SPEAKER_SCORES = {"p": 24, "b": -24, "r": 0}  # ⭐ Promote, ⛔ Block, ↺ Reset
+SPEAKER_DONE = {"p": "promoted to ⭐⭐", "b": "blocked", "r": "reset to 0"}
+
+
+async def cmd_speakers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    text, markup = speakers_view(pipeline.store.speakers())
+    await update.effective_message.reply_text(text, parse_mode="HTML", reply_markup=markup)
+
+
+async def on_speaker_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """⭐ / ⛔ / ↺ in /speakers. The picks and passes counts are kept."""
+    query = update.callback_query
+    _, action, speaker_id = query.data.split(":")
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    before = pipeline.store.speaker(int(speaker_id))
+    if before is None:
+        await best_effort(query.answer("That speaker is gone."), "answer a tap")
+        return
+    after = pipeline.store.set_speaker_score(before["id"], SPEAKER_SCORES[action])
+    log.info(
+        "speaker %s (%s): score %+d → %+d by hand",
+        after["username"], after["language"], before["score"], after["score"],
+    )
+    await best_effort(query.answer(f"{after['username']} {SPEAKER_DONE[action]}"), "answer the tap")
+    text, markup = speakers_view(pipeline.store.speakers())
+    await best_effort(query.edit_message_text(text, parse_mode="HTML", reply_markup=markup), "update /speakers")
+
+
 # --- startup and shutdown ---
 
 
@@ -663,11 +887,18 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CommandHandler("queue", cmd_queue))
     app.add_handler(CommandHandler("retry", cmd_retry))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
+    app.add_handler(CommandHandler("speakers", cmd_speakers))
     app.add_handler(MessageHandler(filters.COMMAND, cmd_unknown))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
     app.add_handler(CallbackQueryHandler(on_more, pattern=r"^more:\d+$"))
     app.add_handler(CallbackQueryHandler(on_search, pattern=r"^search:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_track, pattern=r"^aud:\d+:\d+:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_more_audio, pattern=r"^a(more|hidden):\d+:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_no_audio, pattern=r"^anone:\d+:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_other_word, pattern=r"^aword:\d+:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_speaker_button, pattern=r"^spk:[pbr]:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_noop, pattern=r"^noop$"))
     app.add_handler(CallbackQueryHandler(on_duplicate, pattern=r"^dup_(yes|no):\d+$"))
     app.add_error_handler(on_error)
     # APScheduler skips a job that starts more than 1 s late by default, and startup
