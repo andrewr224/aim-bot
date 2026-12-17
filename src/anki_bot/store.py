@@ -41,7 +41,7 @@ UNFINISHED = (
 )
 
 # Job attributes stored as JSON text in a column named <attribute>_json.
-JSON_FIELDS = ("terms", "audio_files", "image_candidates", "warnings")
+JSON_FIELDS = ("terms", "audio_files", "image_candidates", "warnings", "image_paging", "seen_urls")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -56,6 +56,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     audio_files_json      TEXT NOT NULL DEFAULT '[]',
     image_candidates_json TEXT NOT NULL DEFAULT '[]',
     chosen_image          TEXT,
+    image_query           TEXT,
+    image_paging_json     TEXT NOT NULL DEFAULT '{}',
+    seen_urls_json        TEXT NOT NULL DEFAULT '[]',
+    image_batch           INTEGER NOT NULL DEFAULT 0,
+    picker_message_id     INTEGER,
+    query_prompt_message_id INTEGER,
     allow_duplicate       INTEGER NOT NULL DEFAULT 0,
     warnings_json         TEXT NOT NULL DEFAULT '[]',
     state                 TEXT NOT NULL,
@@ -68,8 +74,18 @@ CREATE TABLE IF NOT EXISTS forvo_usage (
     day      TEXT PRIMARY KEY,  -- Forvo's day, which starts at 22:00 UTC
     requests INTEGER NOT NULL
 );
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 """
+
+# Columns added after version 2, for databases created before them (PLAN.md §13).
+ADDED_COLUMNS = {
+    "image_query": "TEXT",
+    "image_paging_json": "TEXT NOT NULL DEFAULT '{}'",
+    "seen_urls_json": "TEXT NOT NULL DEFAULT '[]'",
+    "image_batch": "INTEGER NOT NULL DEFAULT 0",
+    "picker_message_id": "INTEGER",
+    "query_prompt_message_id": "INTEGER",
+}
 
 
 @dataclass
@@ -85,6 +101,12 @@ class Job:
     audio_files: list[str]
     image_candidates: list[dict[str, str]]  # [{"file", "source", "url"}, …]
     chosen_image: str | None  # file name in the job's media folder; None = no picture
+    image_query: str | None  # what the current pictures were searched for
+    image_paging: dict[str, dict]  # where each picture provider stopped, see images.py
+    seen_urls: list[str]  # every picture URL shown for this job
+    image_batch: int  # which batch of pictures the picker shows; in the button data
+    picker_message_id: int | None  # the message with the picture buttons
+    query_prompt_message_id: int | None  # the "What should I search for?" prompt
     allow_duplicate: bool
     warnings: list[str]  # shown in the summary, e.g. a failed image provider
     state: State
@@ -132,7 +154,19 @@ class JobStore:
     def __init__(self, path: Path | str):
         self._db = sqlite3.connect(path, isolation_level=None)
         self._db.row_factory = sqlite3.Row
+        self._migrate()
         self._db.executescript(SCHEMA)
+
+    def _migrate(self) -> None:
+        exists = self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
+        ).fetchone()
+        if not exists:
+            return
+        have = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
+        for name, kind in ADDED_COLUMNS.items():
+            if name not in have:
+                self._db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
 
     def close(self) -> None:
         self._db.close()
@@ -168,6 +202,15 @@ class JobStore:
             states,
         ).fetchall()
         return [Job.from_row(r) for r in rows]
+
+    def find_by_message(self, message_id: int) -> Job | None:
+        """The job whose picker or search prompt is this message, if any."""
+        row = self._db.execute(
+            "SELECT * FROM jobs WHERE picker_message_id = ? OR query_prompt_message_id = ?"
+            " ORDER BY id DESC LIMIT 1",
+            (message_id, message_id),
+        ).fetchone()
+        return Job.from_row(row) if row else None
 
     def count_forvo_request(self, now: datetime | None = None) -> int:
         """Record one Forvo API request; returns the number made so far in Forvo's day."""

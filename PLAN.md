@@ -299,9 +299,9 @@ When none of the 4 pictures fits, the user can ask for more without starting ove
 The picker text also shows the query used: `Searched: cupboard`.
 
 - **🔄 More pictures** (`more:<job>`): the next results for the same query, skipping URLs already shown for this job.
-  - Pexafy: ask for the next page.
-  - Pixabay: ask for the next page.
-  - **VERIFY** the page parameter of both APIs.
+  - Pexafy: `page` (from 1) with a fixed `per_page=4`. The reply's `pagination.has_more` says whether there is more. A text search stops after 100 results. Checked live on 2026-12-17.
+  - Pixabay: `page` (from 1) with `per_page=4`. `totalHits` (at most 500) says how far it goes. A page past the end is a 400 "out of valid range", taken as "no more". From the docs; not tried live, as there was no Pixabay key.
+  - Each provider remembers how many of its results were looked at, so a result that did not fit one batch comes first in the next. A batch asks each provider for at most 2 pages.
 - **🔍 Search for…** (`search:<job>`): the bot sends "What should I search for?" with Telegram's `ForceReply` (`input_field_placeholder` = "e.g. kitchen cupboard"). The text of the user's **reply to that message** becomes the new query, starting from page 1.
 - **Shortcut:** a text reply to the picker message itself is also taken as a new query.
 - Only replies count. A message that is not a reply to the prompt or the picker is a new word as before, so a search can never swallow a word by accident.
@@ -311,10 +311,13 @@ The picker text also shows the query used: `Searched: cupboard`.
 - A new batch is sent as a new album and picker. The old picker loses its buttons, and the old candidate files are deleted. Numbers 1–4 always refer to the latest batch.
 - If nothing new is found: "No more pictures for 'cupboard'." The old buttons stay, so the user can search for something else or Skip.
 - The job stays `AWAITING_CHOICE` throughout. New columns:
-  - `image_query`, `image_page`
+  - `image_query`, and `image_paging_json` (per provider: how many results were looked at, and whether there are no more)
   - `seen_urls_json`
+  - `image_batch`: the batch number, also in the picture buttons (`pick:<job>:<batch>:<n>`)
   - `picker_message_id` and `query_prompt_message_id`: replies are matched by these after a restart.
 - A tap on a picture from an older batch: "This one is already handled." The old keyboard is removed when a new batch is sent, so this only happens with very late taps.
+- When the providers have nothing left for the query, the picker has no 🔄 More pictures button.
+- A search that finds nothing keeps the current pictures and search.
 - Each tap costs one Pexafy request and maybe one Pixabay request. Pexafy's monthly quota warnings are shown as before.
 
 ### 13.3 Tests

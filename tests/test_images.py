@@ -142,9 +142,9 @@ async def test_pixabay_fills_remaining_slots():
 
     req = pexafy.calls.last.request
     assert req.headers["x-api-key"] == "pk"
-    assert dict(req.url.params) == {"q": "cat", "per_page": "4", "orientation": "landscape"}
+    assert dict(req.url.params) == {"q": "cat", "per_page": "4", "page": "1", "orientation": "landscape"}
     params = dict(pixabay.calls.last.request.url.params)
-    assert params["per_page"] == "3"  # Pixabay's minimum, though only 2 are used
+    assert (params["per_page"], params["page"]) == ("4", "1")
     assert params["safesearch"] == "true"
 
 
@@ -218,3 +218,113 @@ async def test_decompression_bomb_is_dropped(monkeypatch):
     async with httpx.AsyncClient() as client:
         result = await images._download(client, images.Candidate("https://img.test/big.jpg", "Pixabay"))
     assert result is None
+
+
+# --- paging (PLAN.md §13) ---
+
+
+def pexafy_catalogue(n_results):
+    """A fake Pexafy with ``n_results`` photos, paged as the real one."""
+
+    def reply(request):
+        page, per_page = int(request.url.params["page"]), int(request.url.params["per_page"])
+        start = (page - 1) * per_page
+        photos = [pexafy_photo(i) for i in range(start, min(start + per_page, n_results))]
+        has_more = start + per_page < n_results
+        return httpx.Response(200, json={"data": photos, "pagination": {"has_more": has_more}})
+
+    return reply
+
+
+def pixabay_catalogue(n_results):
+    def reply(request):
+        page, per_page = int(request.url.params["page"]), int(request.url.params["per_page"])
+        start = (page - 1) * per_page
+        if start >= n_results:
+            return httpx.Response(400, text='[ERROR 400] "page" is out of valid range.')
+        hits = [pixabay_hit(i) for i in range(start, min(start + per_page, n_results))]
+        return httpx.Response(200, json={"totalHits": n_results, "hits": hits})
+
+    return reply
+
+
+async def batches(client, n, **keys):
+    """Run ``n`` searches in a row the way More pictures does; returns each batch's URLs."""
+    paging, seen, out = None, [], []
+    for _ in range(n):
+        result = await find_candidates(client, "cat", paging=paging, seen=seen, **keys)
+        urls = [c.url for c in result.candidates]
+        out.append((urls, result.exhausted))
+        paging, seen = result.paging, seen + urls
+    return out
+
+
+@respx.mock
+async def test_more_pictures_pages_through_pexafy():
+    route = respx.get(PEXAFY_URL).mock(side_effect=pexafy_catalogue(10))
+    mock_downloads()
+    async with net.new_client() as client:
+        got = await batches(client, 4, pexafy_key="pk", pixabay_key=None)
+    assert got[0] == ([f"https://img.test/px{i}.jpg" for i in range(4)], False)
+    assert got[1] == ([f"https://img.test/px{i}.jpg" for i in range(4, 8)], False)
+    assert got[2] == (["https://img.test/px8.jpg", "https://img.test/px9.jpg"], True)
+    assert got[3] == ([], True)
+    assert [c.request.url.params["page"] for c in route.calls] == ["1", "2", "3"]
+
+
+@respx.mock
+async def test_pixabay_takes_over_and_leftovers_come_next():
+    """Pexafy has 2, so Pixabay fills 2 of its first page of 4; the other 2 lead the next batch."""
+    respx.get(PEXAFY_URL).mock(side_effect=pexafy_catalogue(2))
+    pixabay = respx.get(PIXABAY_URL).mock(side_effect=pixabay_catalogue(9))
+    mock_downloads()
+    async with net.new_client() as client:
+        got = await batches(client, 4, pexafy_key="pk", pixabay_key="xk")
+    px, pb = "https://img.test/px{}.jpg".format, "https://img.test/pb{}.jpg".format
+    assert got[0] == ([px(0), px(1), pb(0), pb(1)], False)
+    assert got[1] == ([pb(2), pb(3), pb(4), pb(5)], False)
+    assert got[2] == ([pb(6), pb(7), pb(8)], True)
+    assert got[3] == ([], True)
+    assert [c.request.url.params["page"] for c in pixabay.calls] == ["1", "1", "2", "2", "3"]
+
+
+@respx.mock
+async def test_already_seen_urls_are_skipped():
+    respx.get(PEXAFY_URL).mock(side_effect=pexafy_catalogue(8))
+    mock_downloads()
+    seen = ["https://img.test/px1.jpg", "https://img.test/px2.jpg"]
+    async with net.new_client() as client:
+        result = await find_candidates(client, "cat", pexafy_key="pk", pixabay_key=None, seen=seen)
+    assert [c.url for c in result.candidates] == [f"https://img.test/px{i}.jpg" for i in (0, 3, 4, 5)]
+    assert result.paging["pexafy"] == {"offset": 6, "done": False}
+
+
+@respx.mock
+async def test_pixabay_page_past_the_end_means_done():
+    respx.get(PIXABAY_URL).mock(side_effect=pixabay_catalogue(4))
+    mock_downloads()
+    paging = {"pixabay": {"offset": 4, "done": False}}
+    async with net.new_client() as client:
+        result = await find_candidates(client, "cat", pexafy_key=None, pixabay_key="xk", paging=paging)
+    assert result.candidates == [] and result.problems == []
+    assert result.exhausted
+
+
+@respx.mock
+async def test_failed_provider_is_not_exhausted():
+    respx.get(PEXAFY_URL).mock(return_value=httpx.Response(500))
+    async with net.new_client() as client:
+        result = await find_candidates(client, "cat", pexafy_key="pk", pixabay_key=None)
+    assert result.problems == ["Pexafy failed (500)"]
+    assert not result.exhausted  # More pictures may try again
+
+
+@respx.mock
+async def test_at_most_two_pages_per_provider_per_batch():
+    """Everything on the first pages was seen already: the search stops after two requests."""
+    route = respx.get(PEXAFY_URL).mock(side_effect=pexafy_catalogue(40))
+    seen = [f"https://img.test/px{i}.jpg" for i in range(40)]
+    async with net.new_client() as client:
+        result = await find_candidates(client, "cat", pexafy_key="pk", pixabay_key=None, seen=seen)
+    assert route.call_count == 2 and result.candidates == []
+    assert result.paging["pexafy"]["offset"] == 8 and not result.exhausted

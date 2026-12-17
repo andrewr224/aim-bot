@@ -2,6 +2,8 @@
 
 Pexafy is searched first, then Pixabay fills the remaining slots. Candidates are
 downloaded into memory right away: Pixabay links expire, and Telegram is sent the bytes.
+Both providers are paged (PLAN.md §13): More pictures carries on where the last
+batch stopped, skipping URLs already shown for the job.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import httpx
@@ -19,9 +22,10 @@ from . import net
 log = logging.getLogger(__name__)
 
 MAX_CANDIDATES = 4
+PAGE_SIZE = 4  # results asked per request; fixed, so an offset maps to a page
+MAX_PAGES_PER_BATCH = 2  # per provider, so one tap costs a bounded number of requests
 PEXAFY_URL = "https://api.pexafy.com/api/v1/search/photos"
 PIXABAY_URL = "https://pixabay.com/api/"
-PIXABAY_MIN_PER_PAGE = 3  # the API rejects smaller pages
 
 JPEG_QUALITY = 72
 JPEG_RETRY_QUALITY = 60
@@ -39,10 +43,23 @@ class Candidate:
     data: bytes = field(default=b"", repr=False)
 
 
+@dataclass(frozen=True)
+class Page:
+    candidates: list[Candidate]
+    has_more: bool  # the provider has results after this page
+
+
 @dataclass
 class SearchResult:
     candidates: list[Candidate]
     problems: list[str]  # provider failures, for the summary
+    # Where each provider stopped: {"pexafy": {"offset": 4, "done": False}, …}
+    paging: dict[str, dict] = field(default_factory=dict)
+
+    @property
+    def exhausted(self) -> bool:
+        """Every provider has nothing more for this query."""
+        return all(state["done"] for state in self.paging.values())
 
 
 def image_query(translation: str | None, fallback: str) -> str:
@@ -51,19 +68,21 @@ def image_query(translation: str | None, fallback: str) -> str:
     return first or fallback
 
 
-async def search_pexafy(client: httpx.AsyncClient, api_key: str, query: str, n: int) -> list[Candidate]:
+async def search_pexafy(client: httpx.AsyncClient, api_key: str, query: str, page: int) -> Page:
     try:
         response = await net.get(
             client,
             PEXAFY_URL,
-            params={"q": query, "per_page": n, "orientation": "landscape"},
+            params={"q": query, "per_page": PAGE_SIZE, "page": page, "orientation": "landscape"},
             headers={"x-api-key": api_key},
         )
-        photos = response.json()["data"]
-        return [
+        body = response.json()
+        candidates = [
             Candidate(url=p["urls"]["small"], source=p.get("source") or "Pexafy")
-            for p in photos[:n]
+            for p in body["data"]
         ]
+        has_more = bool((body.get("pagination") or {}).get("has_more"))
+        return Page(candidates, has_more)
     except httpx.HTTPStatusError as exc:
         code = _pexafy_error_code(exc.response)
         if code == "QUOTA_EXCEEDED":
@@ -86,7 +105,7 @@ def _pexafy_error_code(response: httpx.Response) -> str | None:
         return None
 
 
-async def search_pixabay(client: httpx.AsyncClient, api_key: str, query: str, n: int) -> list[Candidate]:
+async def search_pixabay(client: httpx.AsyncClient, api_key: str, query: str, page: int) -> Page:
     try:
         response = await net.get(
             client,
@@ -96,17 +115,23 @@ async def search_pixabay(client: httpx.AsyncClient, api_key: str, query: str, n:
                 "q": query[:100],  # the API's limit
                 "image_type": "photo",
                 "safesearch": "true",
-                "per_page": max(n, PIXABAY_MIN_PER_PAGE),
+                "per_page": PAGE_SIZE,
+                "page": page,
             },
         )
-        hits = response.json()["hits"]
-        return [Candidate(url=h["webformatURL"], source="Pixabay") for h in hits[:n]]
+        body = response.json()
+        candidates = [Candidate(url=h["webformatURL"], source="Pixabay") for h in body["hits"]]
+        # totalHits is what the API lets us page through (at most 500 per query).
+        return Page(candidates, page * PAGE_SIZE < int(body.get("totalHits", 0)))
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 429:
+        status, text = exc.response.status_code, exc.response.text.lower()
+        if status == 400 and "page" in text and "range" in text:
+            return Page([], False)  # asked past the last page
+        if status == 429:
             raise ImageSearchError("Pixabay rate limit reached") from exc
-        if exc.response.status_code in (400, 401, 403) and "key" in exc.response.text.lower():
+        if status in (400, 401, 403) and "key" in text:
             raise ImageSearchError("Pixabay rejected the API key") from exc
-        raise ImageSearchError(f"Pixabay failed ({exc.response.status_code})") from exc
+        raise ImageSearchError(f"Pixabay failed ({status})") from exc
     except httpx.TransportError as exc:
         raise ImageSearchError("Pixabay could not be reached") from exc
     except httpx.HTTPError as exc:
@@ -133,17 +158,26 @@ async def find_candidates(
     *,
     pexafy_key: str | None,
     pixabay_key: str | None,
+    paging: dict[str, dict] | None = None,
+    seen: Iterable[str] = (),
 ) -> SearchResult:
-    """Search Pexafy, fill up from Pixabay, and download up to 4 pictures."""
+    """Search Pexafy, fill up from Pixabay, and download up to 4 pictures.
+
+    ``paging`` is where an earlier batch for the same query stopped (from
+    SearchResult.paging), and ``seen`` the URLs already shown for this job, which
+    are skipped. Each provider is asked for at most MAX_PAGES_PER_BATCH pages.
+    """
     found: list[Candidate] = []
     problems: list[str] = []
-    providers = [(search_pexafy, pexafy_key), (search_pixabay, pixabay_key)]
-    for search, key in providers:
-        missing = MAX_CANDIDATES - len(found)
-        if missing == 0 or key is None:
+    seen_urls = set(seen)
+    new_paging = {name: dict(state) for name, state in (paging or {}).items()}
+    providers = [("pexafy", search_pexafy, pexafy_key), ("pixabay", search_pixabay, pixabay_key)]
+    for name, search, key in providers:
+        if key is None:
             continue
+        state = new_paging.setdefault(name, {"offset": 0, "done": False})
         try:
-            found += await search(client, key, query, missing)
+            await _fill(client, search, key, query, state, found, seen_urls)
         except ImageSearchError as exc:
             log.warning("image search for %r: %s", query, exc)
             problems.append(str(exc))
@@ -151,7 +185,29 @@ async def find_candidates(
     downloaded = await asyncio.gather(*(_download(client, c) for c in found))
     candidates = [c for c in downloaded if c is not None]
     log.info("image search for %r: %d candidates", query, len(candidates))
-    return SearchResult(candidates=candidates, problems=problems)
+    return SearchResult(candidates=candidates, problems=problems, paging=new_paging)
+
+
+async def _fill(client, search, key, query, state, found, seen_urls) -> None:
+    """Take results from one provider into ``found`` until it holds 4.
+
+    ``state["offset"]`` counts the provider's results already looked at, so a result
+    that did not fit this batch comes first in the next one.
+    """
+    for _ in range(MAX_PAGES_PER_BATCH):
+        if len(found) == MAX_CANDIDATES or state["done"]:
+            return
+        page_number, skip = divmod(state["offset"], PAGE_SIZE)
+        page = await search(client, key, query, page_number + 1)
+        for candidate in page.candidates[skip:]:
+            if len(found) == MAX_CANDIDATES:
+                return
+            state["offset"] += 1
+            if candidate.url not in seen_urls:
+                seen_urls.add(candidate.url)
+                found.append(candidate)
+        if not page.has_more or len(page.candidates) < PAGE_SIZE:
+            state["done"] = True
 
 
 def compress(data: bytes, max_side: int = 480, keep_max_kb: int = 60) -> bytes:

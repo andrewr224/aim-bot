@@ -50,19 +50,23 @@ def test_format_entry_shows_source():
 
 
 def test_picker_keyboard_numbers_and_skip():
-    kb = picker_keyboard(12, 3).inline_keyboard
+    kb = picker_keyboard(12, 2, 3, more=True).inline_keyboard
     assert [b.text for b in kb[0]] == ["1", "2", "3"]
-    assert kb[0][2].callback_data == "pick:12:3"
+    assert kb[0][2].callback_data == "pick:12:2:3"
     assert [(b.text, b.callback_data) for b in kb[1]] == [("Skip", "skip:12")]
+    assert [(b.text, b.callback_data) for b in kb[2]] == [
+        ("🔄 More pictures", "more:12"),
+        ("🔍 Search for…", "search:12"),
+    ]
 
 
 def test_picker_keyboard_without_pictures():
-    kb = picker_keyboard(12, 0).inline_keyboard
-    assert [[b.text for b in row] for row in kb] == [["Skip → add without picture"]]
+    kb = picker_keyboard(12, 0, 0, more=False).inline_keyboard
+    assert [[b.text for b in row] for row in kb] == [["Skip → add without picture"], ["🔍 Search for…"]]
 
 
 def test_callback_data_fits_telegram_limit():
-    assert len("pick:9999999999:4".encode()) <= 64
+    assert len("pick:9999999999:9999:4".encode()) <= 64
 
 
 class StaleQuery:
@@ -82,9 +86,10 @@ class FakePipeline:
     def __init__(self, choose_result):
         self.choose_result = choose_result
         self.store = SimpleNamespace(get=lambda job_id: SimpleNamespace(id=job_id))
+        self.busy = set()
 
-    async def choose(self, job, number):
-        self.chosen = number
+    async def choose(self, job, number, batch=None):
+        self.chosen = (number, batch)
         return self.choose_result
 
 
@@ -101,7 +106,7 @@ async def test_late_tap_still_adds_the_note(monkeypatch, caplog):
 
     with caplog.at_level(logging.WARNING):
         await on_choice(update, context)
-    assert pipeline.chosen == 2
+    assert pipeline.chosen == (2, 0)  # a picker from before batches: batch 0
     assert added == [(5, True)]
     assert "could not answer the tap: Query is too old" in caplog.text
 
@@ -224,21 +229,29 @@ class FakeBot:
     def __init__(self, **fail):
         self.fail = fail
         self.sent = []
+        self.calls = []  # (name, args, kwargs)
+        self.next_id = 100
 
     async def _call(self, name, *args, **kwargs):
         error = self.fail.get(name)
         if error:
             raise error
         self.sent.append((name, args[1] if len(args) > 1 else None))
+        self.calls.append((name, args, kwargs))
+        self.next_id += 1
+        return SimpleNamespace(message_id=self.next_id)
+
+    async def edit_message_reply_markup(self, *a, **k):
+        return await self._call("edit_message_reply_markup", *a, **k)
 
     async def send_media_group(self, *a, **k):
-        await self._call("send_media_group", *a, **k)
+        return await self._call("send_media_group", *a, **k)
 
     async def send_photo(self, *a, **k):
-        await self._call("send_photo", *a, **k)
+        return await self._call("send_photo", *a, **k)
 
     async def send_message(self, *a, **k):
-        await self._call("send_message", *a, **k)
+        return await self._call("send_message", *a, **k)
 
 
 @pytest.fixture
@@ -379,3 +392,239 @@ async def test_broken_job_does_not_block_the_queue(real_pipeline):
     tried, reachable = await retry_ready(SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
     assert (tried, reachable) == (2, True)
     assert [text.split(":")[0] for _, text in bot.sent] == ["⚠️ The note was not added", "✅ Added"]
+
+
+# --- More pictures and Search for… (PLAN.md §13) ---
+
+
+@pytest.fixture
+def picture_search(monkeypatch):
+    """A fake picture search: 5 pictures per query, 2 per batch."""
+    from anki_bot import pipeline as pipeline_mod
+    from anki_bot.images import Candidate, SearchResult
+
+    queries = []
+
+    async def fake_find(client, query, *, pexafy_key, pixabay_key, paging=None, seen=()):
+        queries.append((query, paging))
+        offset = (paging or {}).get("fake", {}).get("offset", 0)
+        end = min(offset + 2, 5)
+        urls = [f"https://img.test/{query}/{i}" for i in range(offset, end) if f"https://img.test/{query}/{i}" not in seen]
+        return SearchResult(
+            candidates=[Candidate(u, "Pexels", b"jpeg") for u in urls],
+            problems=[],
+            paging={"fake": {"offset": end, "done": end >= 5}},
+        )
+
+    monkeypatch.setattr(pipeline_mod, "find_candidates", fake_find)
+    return queries
+
+
+def waiting_job(p, picker_id=50):
+    """A job whose first picker (batch 0, query 'cat', 2 of 5 pictures) is on screen."""
+    from anki_bot.store import State
+
+    job = enriched_job(p)
+    return p.store.update(
+        job.id,
+        state=State.AWAITING_CHOICE,
+        image_query="cat",
+        image_paging={"fake": {"offset": 2, "done": False}},
+        seen_urls=["https://img.test/cat/0", "https://img.test/cat/1"],
+        picker_message_id=picker_id,
+    )
+
+
+def tap(data):
+    answers = []
+
+    class Query:
+        def __init__(self):
+            self.data = data
+
+        async def answer(self, text=None, **kwargs):
+            answers.append(text)
+
+        async def edit_message_reply_markup(self, markup):
+            answers.append(("markup", markup))
+
+    return SimpleNamespace(callback_query=Query()), answers
+
+
+def reply_message(text, reply_to_id, sent):
+    async def reply_text(reply, **kwargs):
+        sent.append(reply)
+
+    replied = SimpleNamespace(message_id=reply_to_id) if reply_to_id else None
+    return SimpleNamespace(
+        text=text, chat_id=1, message_id=999, reply_to_message=replied, reply_text=reply_text
+    )
+
+
+def keyboard_rows(markup):
+    return [[b.callback_data for b in row] for row in markup.inline_keyboard]
+
+
+async def test_more_pictures_sends_the_next_batch(real_pipeline, picture_search):
+    from anki_bot.bot import on_more
+
+    p = real_pipeline
+    job = waiting_job(p)
+    old_files = [c["file"] for c in job.image_candidates]
+    bot = FakeBot()
+    update, answers = tap(f"more:{job.id}")
+    await on_more(update, SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+
+    assert picture_search == [("cat", {"fake": {"offset": 2, "done": False}})]
+    names = [name for name, _, _ in bot.calls]
+    assert names == ["send_media_group", "send_message", "edit_message_reply_markup"]
+    _, picker_args, picker_kwargs = bot.calls[1]
+    assert "Searched: <i>cat</i>" in picker_args[1]
+    assert keyboard_rows(picker_kwargs["reply_markup"])[0] == [f"pick:{job.id}:1:1", f"pick:{job.id}:1:2"]
+    # The old picker (message 50) loses its buttons.
+    assert bot.calls[2][1] == (1, 50) and bot.calls[2][2] == {"reply_markup": None}
+
+    job = p.store.get(job.id)
+    assert job.image_batch == 1 and job.picker_message_id == bot.next_id - 1
+    assert [c["url"] for c in job.image_candidates] == ["https://img.test/cat/2", "https://img.test/cat/3"]
+    assert len(job.seen_urls) == 4
+    folder = p.media_dir(job.id)
+    assert not any((folder / f).exists() for f in old_files)
+    assert all((folder / c["file"]).exists() for c in job.image_candidates)
+
+
+async def test_tap_on_older_batch_is_refused(real_pipeline, picture_search):
+    from anki_bot.bot import on_choice, on_more
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = waiting_job(p)
+    await on_more(tap(f"more:{job.id}")[0], SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    update, answers = tap(f"pick:{job.id}:0:1")
+    await on_choice(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    assert answers[0] == "This one is already handled."
+    assert p.store.get(job.id).state is State.AWAITING_CHOICE
+
+
+async def test_last_batch_hides_more_and_then_says_no_more(real_pipeline, picture_search):
+    from anki_bot.bot import on_more
+
+    p = real_pipeline
+    job = waiting_job(p)
+    context = SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p})
+    await on_more(tap(f"more:{job.id}")[0], context)  # pictures 2, 3
+    bot = FakeBot()
+    context = SimpleNamespace(bot=bot, bot_data={"pipeline": p})
+    await on_more(tap(f"more:{job.id}")[0], context)  # picture 4, the last
+    rows = keyboard_rows(bot.calls[1][2]["reply_markup"])
+    assert rows[-1] == [f"search:{job.id}"]  # no More pictures
+
+    # A late tap on an older More button: nothing new, the buttons stay.
+    bot = FakeBot()
+    before = p.store.get(job.id)
+    await on_more(tap(f"more:{job.id}")[0], SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    assert bot.sent[0] == ("send_message", "No more pictures for “cat”.")
+    after = p.store.get(job.id)
+    assert (after.image_batch, after.image_candidates) == (before.image_batch, before.image_candidates)
+
+
+async def test_search_prompt_reply_starts_a_new_search(real_pipeline, picture_search, tmp_path):
+    """The reply works even after a restart between the prompt and the reply."""
+    from anki_bot.bot import on_search, on_text
+    from anki_bot.pipeline import Pipeline
+    from anki_bot.store import JobStore
+
+    p = real_pipeline
+    job = waiting_job(p)
+    bot = FakeBot()
+    await on_search(tap(f"search:{job.id}")[0], SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    (name, args, kwargs), = bot.calls
+    assert args[1] == "What should I search for?"
+    assert kwargs["reply_markup"].input_field_placeholder == "e.g. kitchen cupboard"
+    assert kwargs["reply_parameters"].message_id == 50  # under the picker
+    prompt_id = bot.next_id
+
+    # Restart: a new store and pipeline on the same database.
+    p.store.close()
+    p2 = Pipeline(p.settings, JobStore(p.settings.db_path), None, http=None)
+    sent = []
+    bot = FakeBot()
+    message = reply_message("  kitchen   cupboard ", prompt_id, sent)
+    await on_text(SimpleNamespace(effective_message=message), SimpleNamespace(bot=bot, bot_data={"pipeline": p2}))
+    p.store = p2.store  # closed by the fixture
+
+    assert picture_search[-1] == ("kitchen cupboard", None)  # page 1 of the new search
+    job = p2.store.get(job.id)
+    assert job.image_query == "kitchen cupboard" and job.image_batch == 1
+    assert "Searched: <i>kitchen cupboard</i>" in bot.calls[1][1][1]
+
+
+async def test_reply_to_picker_is_a_search_too(real_pipeline, picture_search):
+    from anki_bot.bot import on_text
+
+    p = real_pipeline
+    job = waiting_job(p, picker_id=77)
+    message = reply_message("pantry", 77, [])
+    await on_text(SimpleNamespace(effective_message=message), SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    assert p.store.get(job.id).image_query == "pantry"
+
+
+@pytest.mark.parametrize("reply_to", [None, 12345])
+async def test_other_text_is_still_a_new_word(real_pipeline, picture_search, monkeypatch, reply_to):
+    from anki_bot.bot import on_text
+
+    p = real_pipeline
+    job = waiting_job(p)
+    started = []
+
+    async def fake_process(bot, pipeline, new_job):
+        started.append(new_job.word)
+
+    monkeypatch.setattr(bot_mod, "process", fake_process)
+    message = reply_message("perro", reply_to, [])
+    await on_text(SimpleNamespace(effective_message=message), SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    assert started == ["perro"]
+    assert p.store.get(job.id).image_query == "cat"
+    assert picture_search == []
+
+
+async def test_search_with_no_results_keeps_the_pictures(real_pipeline, monkeypatch):
+    from anki_bot import pipeline as pipeline_mod
+    from anki_bot.bot import on_text
+    from anki_bot.images import SearchResult
+
+    async def nothing(*args, **kwargs):
+        return SearchResult(candidates=[], problems=["Pexafy rate limit"], paging={"fake": {"offset": 0, "done": True}})
+
+    monkeypatch.setattr(pipeline_mod, "find_candidates", nothing)
+    p = real_pipeline
+    job = waiting_job(p)
+    bot = FakeBot()
+    await on_text(SimpleNamespace(effective_message=reply_message("xyzzy", 50, [])), SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    assert bot.sent == [("send_message", "No pictures found for “xyzzy”.\n⚠️ Pexafy rate limit")]
+    after = p.store.get(job.id)
+    assert (after.image_query, after.image_paging, after.image_batch) == ("cat", job.image_paging, 0)
+
+
+async def test_failed_send_keeps_the_old_batch(real_pipeline, picture_search):
+    from anki_bot.bot import on_more
+
+    p = real_pipeline
+    job = waiting_job(p)
+    bot = FakeBot(send_media_group=NetworkError("down"))
+    await on_more(tap(f"more:{job.id}")[0], SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    after = p.store.get(job.id)
+    assert after.image_batch == 0 and after.image_paging == job.image_paging
+    assert sorted(f.name for f in p.media_dir(job.id).iterdir()) == ["cand_1", "cand_2"]
+    assert "did not take the new pictures" in bot.sent[0][1]
+
+
+async def test_pick_during_a_search_is_held_back(real_pipeline):
+    from anki_bot.bot import on_choice
+
+    p = real_pipeline
+    job = waiting_job(p)
+    p.busy.add(job.id)
+    update, answers = tap(f"pick:{job.id}:0:1")
+    await on_choice(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    assert answers == ["New pictures are on their way. Pick from those."]

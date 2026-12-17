@@ -5,7 +5,9 @@ word, and it:
 
 1. translates it to English with DeepL, unless you gave the English yourself;
 2. downloads a native pronunciation from Forvo, preferring an Argentine speaker;
-3. shows up to four pictures (Pexafy, then Pixabay) to choose from;
+3. shows up to four pictures (Pexafy, then Pixabay) to choose from. If none
+   fits, **🔄 More pictures** shows the next ones, and **🔍 Search for…** (or
+   a reply to the picker) searches for your own words;
 4. adds the note to Anki once you tap a picture or **Skip**.
 
 If the word is already in the deck, it asks **Add anyway** / **Cancel** first.

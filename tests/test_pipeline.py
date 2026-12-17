@@ -41,6 +41,9 @@ def jpeg(size=(1200, 800)) -> bytes:
     return buf.getvalue()
 
 
+FAKE_RESULTS = 7
+
+
 class FakeTranslator:
     def __init__(self, fail=False):
         self.fail = fail
@@ -61,11 +64,17 @@ def make_pipeline(settings, monkeypatch):
     stores = []
     searches = []
 
-    async def fake_find(client, query, *, pexafy_key, pixabay_key):
+    async def fake_find(client, query, *, pexafy_key, pixabay_key, paging=None, seen=()):
+        # A catalogue of FAKE_RESULTS pictures per query, 3 per batch.
         searches.append(query)
+        offset = (paging or {}).get("fake", {}).get("offset", 0)
+        urls = [f"https://img.test/{query}/{i}" for i in range(offset, min(offset + 3, FAKE_RESULTS))]
+        urls = [u for u in urls if u not in seen]
+        end = offset + 3
         return SearchResult(
-            candidates=[Candidate(f"https://img.test/{i}", "Pexels", jpeg()) for i in range(3)],
+            candidates=[Candidate(u, "Pexels", jpeg()) for u in urls],
             problems=["Pixabay rate limit reached"],
+            paging={"fake": {"offset": end, "done": end >= FAKE_RESULTS}},
         )
 
     monkeypatch.setattr(pipeline_mod, "find_candidates", fake_find)
@@ -132,7 +141,7 @@ async def test_enrich_translates_and_saves_candidates(make_pipeline):
     assert job.state is State.ENRICHED
     assert (job.translation, job.translation_source) == ("alacena-en, despensa-en", "DeepL")
     assert p.searches == ["alacena-en"]
-    assert [c["file"] for c in job.image_candidates] == ["cand_1", "cand_2", "cand_3"]
+    assert [c["file"] for c in job.image_candidates] == ["cand_0_1", "cand_0_2", "cand_0_3"]
     assert p.candidate_data(job) == [jpeg()] * 3
     assert job.warnings == ["Pictures: Pixabay rate limit reached"]
 
@@ -283,7 +292,7 @@ def forvo_pipeline(tmp_path, monkeypatch):
     async def fake_download(client, recording):
         return b"ID3" + recording.mp3_url.encode()
 
-    async def fake_images(client, query, *, pexafy_key, pixabay_key):
+    async def fake_images(client, query, **kwargs):
         return SearchResult(candidates=[], problems=[])
 
     monkeypatch.setattr(forvo, "find_recording", fake_find)
@@ -582,7 +591,7 @@ async def test_unusable_picture_falls_back_to_none(make_pipeline):
     p = make_pipeline()
     job = await enriched(p, "gato = cat")
     p.store.update(job.id, state=State.AWAITING_CHOICE)
-    (p.media_dir(job.id) / "cand_2").write_bytes(b"not an image")
+    (p.media_dir(job.id) / "cand_0_2").write_bytes(b"not an image")
     assert await p.choose(p.store.get(job.id), 2)
     job = p.store.get(job.id)
     assert job.state is State.READY and job.chosen_image is None

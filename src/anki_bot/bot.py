@@ -13,9 +13,11 @@ from collections.abc import Awaitable
 from telegram import (
     Bot,
     BotCommand,
+    ForceReply,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
+    Message,
     ReplyParameters,
     Update,
 )
@@ -36,7 +38,7 @@ from . import net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_setup
 from .config import Settings
 from .parser import HELP_TEXT, Entry, ParseError, parse_entry
-from .pipeline import DuplicateFound, Match, Pipeline, format_summary
+from .pipeline import DuplicateFound, Match, Pipeline, format_summary, pictures_exhausted
 from .store import UNFINISHED, Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError
 
@@ -72,12 +74,17 @@ def format_entry(entry: Entry, translation: str, source: str) -> str:
     return "\n".join(lines)
 
 
-def picker_keyboard(job_id: int, n_candidates: int) -> InlineKeyboardMarkup:
+def picker_keyboard(job_id: int, batch: int, n_candidates: int, *, more: bool) -> InlineKeyboardMarkup:
+    """[1]–[4], Skip, then More pictures (unless nothing is left) and Search for…
+
+    The picture buttons carry the batch number, so a late tap on an older
+    picker cannot pick a picture from the newest batch.
+    """
     rows = []
     if n_candidates:
         rows.append(
             [
-                InlineKeyboardButton(str(i), callback_data=f"pick:{job_id}:{i}")
+                InlineKeyboardButton(str(i), callback_data=f"pick:{job_id}:{batch}:{i}")
                 for i in range(1, n_candidates + 1)
             ]
         )
@@ -86,6 +93,10 @@ def picker_keyboard(job_id: int, n_candidates: int) -> InlineKeyboardMarkup:
         rows.append(
             [InlineKeyboardButton("Skip → add without picture", callback_data=f"skip:{job_id}")]
         )
+    search = [InlineKeyboardButton("🔍 Search for…", callback_data=f"search:{job_id}")]
+    if more:
+        search.insert(0, InlineKeyboardButton("🔄 More pictures", callback_data=f"more:{job_id}"))
+    rows.append(search)
     return InlineKeyboardMarkup(rows)
 
 
@@ -149,6 +160,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message.text.lstrip().startswith("/"):
         await cmd_unknown(update, context)
         return
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    replied = message.reply_to_message
+    if replied is not None:
+        job = pipeline.store.find_by_message(replied.message_id)
+        if job is not None:
+            await on_search_reply(context.bot, pipeline, job, message)
+            return
     try:
         entry = parse_entry(message.text)
     except ParseError as exc:
@@ -156,7 +174,6 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(str(exc))
         return
 
-    pipeline: Pipeline = context.bot_data["pipeline"]
     job = pipeline.store.create(message.chat_id, message.message_id, message.text, entry)
     log.info("job %s: parsed %r (%d terms)", job.id, entry.word, len(entry.terms))
     await process(context.bot, pipeline, job)
@@ -229,39 +246,183 @@ async def _process(bot: Bot, pipeline: Pipeline, job_id: int) -> None:
 
 
 async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
-    # An album cannot carry buttons, so the keyboard follows in its own message.
-    photos = [
-        InputMediaPhoto(data, caption=f"{i} · {c['source']}")
-        for i, (c, data) in enumerate(
-            zip(job.image_candidates, pipeline.candidate_data(job), strict=True), start=1
-        )
-    ]
+    """The first picker for an ENRICHED job; then it waits in AWAITING_CHOICE."""
+    candidates = job.image_candidates
     warnings = list(job.warnings)
     try:
-        if len(photos) > 1:
-            await bot.send_media_group(job.chat_id, photos, reply_parameters=reply_to(job))
-        elif photos:
-            await bot.send_photo(
-                job.chat_id, photos[0].media, caption=photos[0].caption, reply_parameters=reply_to(job)
-            )
+        await send_album(bot, job, candidates, pipeline.candidate_data(job))
     except BadRequest as exc:
         # Telegram would not take the pictures (e.g. one it cannot process): offer Skip only.
         log.warning("job %s: Telegram refused the pictures: %s", job.id, exc)
-        photos = []
+        candidates = []
         warnings.append(f"Pictures: Telegram refused them ({exc})")
+    picker = await bot.send_message(
+        job.chat_id,
+        picker_text(job, warnings, job.image_query, bool(candidates)),
+        parse_mode="HTML",
+        reply_markup=picker_keyboard(
+            job.id, job.image_batch, len(candidates), more=not pictures_exhausted(job)
+        ),
+        reply_parameters=reply_to(job),
+    )
+    pipeline.store.transition(
+        job.id, State.ENRICHED, State.AWAITING_CHOICE, picker_message_id=picker.message_id
+    )
 
+
+async def send_album(bot: Bot, job: Job, candidates: list[dict], data: list[bytes]) -> None:
+    """The pictures, captioned 1–4. An album cannot carry buttons, so the picker follows."""
+    photos = [
+        InputMediaPhoto(d, caption=f"{i} · {c['source']}")
+        for i, (c, d) in enumerate(zip(candidates, data, strict=True), start=1)
+    ]
+    if len(photos) > 1:
+        await bot.send_media_group(job.chat_id, photos, reply_parameters=reply_to(job))
+    elif photos:
+        await bot.send_photo(
+            job.chat_id, photos[0].media, caption=photos[0].caption, reply_parameters=reply_to(job)
+        )
+
+
+def picker_text(job: Job, warnings: list[str], query: str | None, has_pictures: bool) -> str:
     text = format_entry(job.entry, job.translation, job.translation_source)
     for warning in warnings:
         text += f"\n⚠️ {html.escape(warning)}"
-    text += "\n\nPick a picture:" if photos else "\n\nNo pictures to show."
-    await bot.send_message(
-        job.chat_id,
-        text,
-        parse_mode="HTML",
-        reply_markup=picker_keyboard(job.id, len(photos)),
-        reply_parameters=reply_to(job),
+    if query:
+        text += f"\n\nSearched: <i>{html.escape(query)}</i>"
+    text += "\n\nPick a picture:" if has_pictures else "\n\nNo pictures to show."
+    return text
+
+
+# --- more pictures (PLAN.md §13): AWAITING_CHOICE → AWAITING_CHOICE ---
+
+SEARCH_PROMPT = "What should I search for?"
+SEARCH_PLACEHOLDER = "e.g. kitchen cupboard"
+MAX_QUERY_LENGTH = 100
+
+
+async def on_more(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """🔄 More pictures: the next batch for the same search."""
+    query = update.callback_query
+    job_id = int(query.data.split(":")[1])
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.get(job_id)
+    if job is None or job.state is not State.AWAITING_CHOICE or not job.image_query:
+        await best_effort(query.answer("This one is already handled."), "answer a late tap")
+        await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+        return
+    if job.id in pipeline.busy:
+        await best_effort(query.answer("Still looking for pictures…"), "answer a tap")
+        return
+    await best_effort(query.answer("Looking for more pictures…"), "answer the tap")
+    await show_new_pictures(context.bot, pipeline, job.id, None)
+
+
+async def on_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """🔍 Search for…: ask for the words; the reply to the prompt is the new search."""
+    query = update.callback_query
+    job_id = int(query.data.split(":")[1])
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.get(job_id)
+    if job is None or job.state is not State.AWAITING_CHOICE:
+        await best_effort(query.answer("This one is already handled."), "answer a late tap")
+        await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+        return
+    await best_effort(query.answer(), "answer the tap")
+    try:
+        prompt = await context.bot.send_message(
+            job.chat_id,
+            SEARCH_PROMPT,
+            reply_markup=ForceReply(input_field_placeholder=SEARCH_PLACEHOLDER),
+            reply_parameters=ReplyParameters(
+                job.picker_message_id or job.message_id, allow_sending_without_reply=True
+            ),
+        )
+    except TelegramError as exc:
+        log.warning("job %s: could not ask for a search: %s", job.id, exc)
+        return
+    pipeline.store.transition(
+        job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, query_prompt_message_id=prompt.message_id
     )
-    pipeline.store.transition(job.id, State.ENRICHED, State.AWAITING_CHOICE)
+
+
+async def on_search_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Message) -> None:
+    """A reply to the search prompt or to the picker: search for its text."""
+    if job.state is not State.AWAITING_CHOICE:
+        await message.reply_text(f"{job.word} is already {STATE_LABELS[job.state]}.")
+        return
+    words = " ".join(message.text.split())[:MAX_QUERY_LENGTH]
+    if not words:
+        await message.reply_text("Send the words to search for as a reply to that message.")
+        return
+    if job.id in pipeline.busy:
+        await message.reply_text("Still looking for pictures. Try again in a moment.")
+        return
+    log.info("job %s: new picture search %r", job.id, words)
+    await show_new_pictures(bot, pipeline, job.id, words)
+
+
+async def show_new_pictures(bot: Bot, pipeline: Pipeline, job_id: int, query: str | None) -> None:
+    """Search a new batch (``query`` None = more of the same) and show it as a new
+    album and picker. The old picker loses its buttons once the new one is saved."""
+    pipeline.busy.add(job_id)
+    try:
+        await _show_new_pictures(bot, pipeline, pipeline.store.get(job_id), query)
+    finally:
+        pipeline.busy.discard(job_id)
+
+
+async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str | None) -> None:
+    try:
+        batch = await pipeline.next_pictures(job, query)
+    except Exception as exc:
+        log.exception("job %s: picture search failed", job.id)
+        await notify(bot, job, f"⚠️ The picture search failed: {exc}")
+        return
+    problems = "".join(f"\n⚠️ {p}" for p in batch.problems)
+    if not batch.candidates:
+        pipeline.keep_paging(job, batch)
+        if batch.new_query:
+            text = f"No pictures found for “{batch.query}”."
+        else:
+            text = f"No more pictures for “{batch.query}”."
+        await notify(bot, job, text + problems)
+        if batch.exhausted and not batch.new_query and job.picker_message_id:
+            # Leave the other buttons, but More pictures would only say this again.
+            await best_effort(
+                bot.edit_message_reply_markup(
+                    job.chat_id,
+                    job.picker_message_id,
+                    reply_markup=picker_keyboard(
+                        job.id, job.image_batch, len(job.image_candidates), more=False
+                    ),
+                ),
+                "hide More pictures",
+            )
+        return
+
+    warnings = list(job.warnings)
+    warnings += [w for w in (f"Pictures: {p}" for p in batch.problems) if w not in warnings]
+    try:
+        await send_album(bot, job, batch.candidates, pipeline.candidate_data_of(job.id, batch.candidates))
+        picker = await bot.send_message(
+            job.chat_id,
+            picker_text(job, warnings, batch.query, True),
+            parse_mode="HTML",
+            reply_markup=picker_keyboard(job.id, batch.number, len(batch.candidates), more=not batch.exhausted),
+            reply_parameters=reply_to(job),
+        )
+    except TelegramError as exc:
+        log.warning("job %s: could not send the new pictures: %s", job.id, exc)
+        pipeline.drop_pictures(job, batch)
+        await notify(bot, job, f"⚠️ Telegram did not take the new pictures ({exc}). Try again.")
+        return
+    if pipeline.commit_pictures(job, batch, picker.message_id):
+        old = job.picker_message_id
+    else:  # cancelled while searching
+        old = picker.message_id
+    if old:
+        await best_effort(bot.edit_message_reply_markup(job.chat_id, old, reply_markup=None), "remove old buttons")
 
 
 # --- choice: AWAITING_CHOICE → READY → ADDED ---
@@ -273,9 +434,14 @@ async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     action, job_id, *rest = query.data.split(":")
     pipeline: Pipeline = context.bot_data["pipeline"]
     job = pipeline.store.get(int(job_id))
+    if job is not None and job.id in pipeline.busy and job.state is State.AWAITING_CHOICE:
+        await best_effort(query.answer("New pictures are on their way. Pick from those."), "answer a tap")
+        return
 
-    number = int(rest[0]) if action == "pick" else None
-    if job is None or not await pipeline.choose(job, number):
+    # pick:<job>:<batch>:<n>, or pick:<job>:<n> from a picker sent before batches existed.
+    number = int(rest[-1]) if action == "pick" else None
+    batch = int(rest[0]) if action == "pick" and len(rest) == 2 else 0
+    if job is None or not await pipeline.choose(job, number, batch):
         await best_effort(query.answer("This one is already handled."), "answer a repeat tap")
         await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
         return
@@ -500,6 +666,8 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(MessageHandler(filters.COMMAND, cmd_unknown))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
+    app.add_handler(CallbackQueryHandler(on_more, pattern=r"^more:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_search, pattern=r"^search:\d+$"))
     app.add_handler(CallbackQueryHandler(on_duplicate, pattern=r"^dup_(yes|no):\d+$"))
     app.add_error_handler(on_error)
     # APScheduler skips a job that starts more than 1 s late by default, and startup

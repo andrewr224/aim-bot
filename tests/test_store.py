@@ -69,7 +69,7 @@ def test_survives_reopen(tmp_path):
     assert s.get(job_id).state is State.AWAITING_CHOICE
     assert new_job(s).id == job_id + 1
     s.close()
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (2,)
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (3,)
 
 
 def test_forvo_day_starts_at_22_utc():
@@ -82,3 +82,37 @@ def test_forvo_requests_are_counted_per_day(store):
     after = datetime(2026, 12, 17, 22, 30, tzinfo=UTC)
     assert [store.count_forvo_request(before) for _ in range(3)] == [1, 2, 3]
     assert store.count_forvo_request(after) == 1
+
+
+V2_JOBS = """
+CREATE TABLE jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+    raw_text TEXT NOT NULL, word TEXT NOT NULL, translation TEXT, translation_source TEXT,
+    terms_json TEXT NOT NULL DEFAULT '[]', audio_files_json TEXT NOT NULL DEFAULT '[]',
+    image_candidates_json TEXT NOT NULL DEFAULT '[]', chosen_image TEXT,
+    allow_duplicate INTEGER NOT NULL DEFAULT 0, warnings_json TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+INSERT INTO jobs (chat_id, message_id, raw_text, word, image_candidates_json, state, created_at, updated_at)
+VALUES (1, 10, 'gato', 'gato', '[{"file": "cand_1", "source": "Pexels", "url": "u"}]',
+        'AWAITING_CHOICE', '2026-12-17T10:00:00+00:00', '2026-12-17T10:00:00+00:00');
+PRAGMA user_version = 2;
+"""
+
+
+def test_version_2_database_is_upgraded(tmp_path):
+    """A job waiting for a picture before the upgrade keeps working after it."""
+    path = tmp_path / "bot.db"
+    old = sqlite3.connect(path)
+    old.executescript(V2_JOBS)
+    old.close()
+
+    s = JobStore(path)
+    job = s.get(1)
+    assert job.state is State.AWAITING_CHOICE and job.image_candidates[0]["file"] == "cand_1"
+    assert (job.image_query, job.image_paging, job.seen_urls, job.image_batch) == (None, {}, [], 0)
+    assert job.picker_message_id is None
+    s.update(1, picker_message_id=55)
+    assert s.find_by_message(55).id == 1 and s.find_by_message(56) is None
+    s.close()
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (3,)

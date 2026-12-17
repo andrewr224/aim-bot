@@ -24,7 +24,7 @@ import httpx
 from . import forvo
 from .anki import AnkiClient, AnkiError, AnkiUnavailable
 from .config import Settings
-from .images import compress, find_candidates, image_query
+from .images import SearchResult, compress, find_candidates, image_query
 from .parser import slugify
 from .store import UNFINISHED, Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError, translate_entry
@@ -42,6 +42,20 @@ class Match:
 
     word: str
     translation: str
+
+
+@dataclass(frozen=True)
+class PictureBatch:
+    """A batch of pictures from More pictures or Search for…, not yet shown."""
+
+    number: int  # becomes the job's image_batch once shown
+    query: str
+    new_query: bool  # from Search for…, rather than More pictures
+    candidates: list[dict[str, str]]  # as in Job.image_candidates
+    paging: dict[str, dict]
+    seen_urls: list[str]
+    problems: list[str]
+    exhausted: bool  # no provider has anything more for this query
 
 
 class AddFailed(AnkiError):
@@ -122,17 +136,9 @@ class Pipeline:
         audio_task = asyncio.create_task(self.fetch_audio(job))
         try:
             translation, source = await translate_entry(job.entry, self.translator)
-            result = await find_candidates(
-                self.http,
-                image_query(translation, job.entry.terms[0].lookup),
-                pexafy_key=self.settings.pexafy_api_key,
-                pixabay_key=self.settings.pixabay_api_key,
-            )
-            candidates = []
-            for i, c in enumerate(result.candidates, start=1):
-                name = f"cand_{i}"
-                self._save(job.id, name, c.data)
-                candidates.append({"file": name, "source": c.source, "url": c.url})
+            query = image_query(translation, job.entry.terms[0].lookup)
+            result = await self._search(query)
+            candidates = self._save_candidates(job.id, 0, result)
             audio_files, audio_warnings = await audio_task
         except Exception as exc:
             error = str(exc) if isinstance(exc, TranslationError) else describe(exc)
@@ -148,11 +154,35 @@ class Pipeline:
             translation_source=source,
             audio_files=audio_files,
             image_candidates=candidates,
-            warnings=audio_warnings + [f"Pictures: {p}" for p in result.problems],
+            image_query=query,
+            image_paging=result.paging,
+            seen_urls=[c.url for c in result.candidates],
+            image_batch=0,
+            warnings=audio_warnings + picture_warnings(result.problems),
         )
         if not moved:  # cancelled with /cancel while fetching
             self.remove_media(job.id)
         return self.store.get(job.id)
+
+    async def _search(self, query: str, paging: dict | None = None, seen: list[str] = ()) -> SearchResult:
+        return await find_candidates(
+            self.http,
+            query,
+            pexafy_key=self.settings.pexafy_api_key,
+            pixabay_key=self.settings.pixabay_api_key,
+            paging=paging,
+            seen=seen,
+        )
+
+    def _save_candidates(self, job_id: int, batch: int, result: SearchResult) -> list[dict[str, str]]:
+        """Write a batch's pictures as cand_<batch>_<n>. Each batch has its own names,
+        so a tap on the old picker never reads a half-written new one."""
+        candidates = []
+        for i, c in enumerate(result.candidates, start=1):
+            name = f"cand_{batch}_{i}"
+            self._save(job_id, name, c.data)
+            candidates.append({"file": name, "source": c.source, "url": c.url})
+        return candidates
 
     async def fetch_audio(self, job: Job) -> tuple[list[str], list[str]]:
         """One Forvo mp3 per term, saved in the job's media folder.
@@ -207,17 +237,96 @@ class Pipeline:
         (folder / name).write_bytes(data)
 
     def candidate_data(self, job: Job) -> list[bytes]:
-        folder = self.media_dir(job.id)
-        return [(folder / c["file"]).read_bytes() for c in job.image_candidates]
+        return self.candidate_data_of(job.id, job.image_candidates)
+
+    def candidate_data_of(self, job_id: int, candidates: list[dict[str, str]]) -> list[bytes]:
+        folder = self.media_dir(job_id)
+        return [(folder / c["file"]).read_bytes() for c in candidates]
+
+    # --- AWAITING_CHOICE: more pictures (PLAN.md §13) ---
+
+    async def next_pictures(self, job: Job, query: str | None = None) -> PictureBatch:
+        """Search the next batch: more for the current query, or page 1 of ``query``.
+
+        The new files are saved, but the job is unchanged until commit_pictures.
+        URLs already shown for the job are skipped either way.
+        """
+        new_query = query is not None
+        query = query if new_query else job.image_query
+        result = await self._search(query, None if new_query else job.image_paging, job.seen_urls)
+        batch = job.image_batch + 1
+        return PictureBatch(
+            number=batch,
+            query=query,
+            new_query=new_query,
+            candidates=self._save_candidates(job.id, batch, result),
+            paging=result.paging,
+            seen_urls=job.seen_urls + [c.url for c in result.candidates],
+            problems=result.problems,
+            exhausted=result.exhausted,
+        )
+
+    def commit_pictures(self, job: Job, batch: PictureBatch, picker_message_id: int) -> bool:
+        """Make a shown batch the job's current one and delete the previous files.
+
+        Returns False (and drops the batch's files) if the job left AWAITING_CHOICE
+        meanwhile, e.g. a /cancel.
+        """
+        warnings = list(job.warnings)
+        warnings += [w for w in picture_warnings(batch.problems) if w not in warnings]
+        done = self.store.transition(
+            job.id,
+            State.AWAITING_CHOICE,
+            State.AWAITING_CHOICE,
+            image_candidates=batch.candidates,
+            image_query=batch.query,
+            image_paging=batch.paging,
+            seen_urls=batch.seen_urls,
+            image_batch=batch.number,
+            picker_message_id=picker_message_id,
+            warnings=warnings,
+        )
+        self._remove_files(job.id, job.image_candidates if done else batch.candidates)
+        if done:
+            log.info(
+                "job %s: picture batch %s for %r, %d candidates",
+                job.id, batch.number, batch.query, len(batch.candidates),
+            )
+        return done
+
+    def keep_paging(self, job: Job, batch: PictureBatch) -> None:
+        """More pictures found nothing new: remember how far the providers got anyway,
+        so the next tap does not ask the same pages again."""
+        self._remove_files(job.id, batch.candidates)
+        if not batch.new_query:
+            self.store.transition(
+                job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE,
+                image_paging=batch.paging, seen_urls=batch.seen_urls,
+            )
+
+    def drop_pictures(self, job: Job, batch: PictureBatch) -> None:
+        """A batch that could not be shown: delete its files and leave the job as it was."""
+        self._remove_files(job.id, batch.candidates)
+
+    def _remove_files(self, job_id: int, candidates: list[dict[str, str]]) -> None:
+        folder = self.media_dir(job_id)
+        for c in candidates:
+            (folder / c["file"]).unlink(missing_ok=True)
 
     # --- AWAITING_CHOICE → READY ---
 
-    async def choose(self, job: Job, number: int | None) -> bool:
+    async def choose(self, job: Job, number: int | None, batch: int | None = None) -> bool:
         """Record the tap: picture ``number`` (1-based) or None for Skip.
 
-        Returns False if the job had already left AWAITING_CHOICE (a second tap).
+        ``batch`` is the picture batch the tapped picker showed; a number from an
+        older batch is refused. Returns False if the job had already left
+        AWAITING_CHOICE (a second tap) or the tap was for an older batch.
         """
         if job.state is not State.AWAITING_CHOICE:
+            return False
+        if number is not None and batch is not None and batch != job.image_batch:
+            return False
+        if number is not None and not 1 <= number <= len(job.image_candidates):
             return False
         chosen = None
         warnings = list(job.warnings)
@@ -427,6 +536,15 @@ def describe(exc: BaseException) -> str:
     """An unexpected error in one line for the user and the log."""
     text = str(exc)
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+def pictures_exhausted(job: Job) -> bool:
+    """No provider has more for the job's search (also true for jobs from before paging)."""
+    return not job.image_query or all(s["done"] for s in job.image_paging.values())
+
+
+def picture_warnings(problems: list[str]) -> list[str]:
+    return [f"Pictures: {p}" for p in problems]
 
 
 def note_fields(
