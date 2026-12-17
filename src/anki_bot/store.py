@@ -1,0 +1,176 @@
+"""SQLite job store (PLAN.md §5).
+
+Every call is a single short statement on a local file, so the store is used
+directly from the event loop without a thread. Autocommit mode: each write is
+durable as soon as the call returns.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from .parser import Entry, parse_entry
+
+
+class State(StrEnum):
+    RECEIVED = "RECEIVED"  # parsed, nothing fetched yet
+    ENRICHED = "ENRICHED"  # translated, pictures on disk, picker not sent yet
+    AWAITING_CHOICE = "AWAITING_CHOICE"  # picker sent, waiting for a tap
+    READY = "READY"  # choice made, waiting for Anki
+    ADDED = "ADDED"
+    CANCELLED = "CANCELLED"
+    FAILED = "FAILED"
+
+
+UNFINISHED = (State.RECEIVED, State.ENRICHED, State.AWAITING_CHOICE, State.READY)
+
+# Job attributes stored as JSON text in a column named <attribute>_json.
+JSON_FIELDS = ("terms", "audio_files", "image_candidates", "warnings")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id               INTEGER NOT NULL,
+    message_id            INTEGER NOT NULL,
+    raw_text              TEXT NOT NULL,
+    word                  TEXT NOT NULL,
+    translation           TEXT,
+    translation_source    TEXT,
+    terms_json            TEXT NOT NULL DEFAULT '[]',
+    audio_files_json      TEXT NOT NULL DEFAULT '[]',
+    image_candidates_json TEXT NOT NULL DEFAULT '[]',
+    chosen_image          TEXT,
+    allow_duplicate       INTEGER NOT NULL DEFAULT 0,
+    warnings_json         TEXT NOT NULL DEFAULT '[]',
+    state                 TEXT NOT NULL,
+    error                 TEXT,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state);
+PRAGMA user_version = 1;
+"""
+
+
+@dataclass
+class Job:
+    id: int
+    chat_id: int
+    message_id: int  # the user's message; replies go to it
+    raw_text: str
+    word: str
+    translation: str | None
+    translation_source: str | None  # "you" or "DeepL"
+    terms: list[list[str]]  # [[original, lookup], …]
+    audio_files: list[str]
+    image_candidates: list[dict[str, str]]  # [{"file", "source", "url"}, …]
+    chosen_image: str | None  # file name in the job's media folder; None = no picture
+    allow_duplicate: bool
+    warnings: list[str]  # shown in the summary, e.g. a failed image provider
+    state: State
+    error: str | None
+    created_at: str
+    updated_at: str
+    entry: Entry = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.entry = parse_entry(self.raw_text)
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Job:
+        values: dict[str, Any] = dict(row)
+        for name in JSON_FIELDS:
+            values[name] = json.loads(values.pop(f"{name}_json"))
+        values["allow_duplicate"] = bool(values["allow_duplicate"])
+        values["state"] = State(values["state"])
+        return cls(**values)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _columns(fields: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    for name, value in fields.items():
+        if name in JSON_FIELDS:
+            out[f"{name}_json"] = json.dumps(value, ensure_ascii=False)
+        elif isinstance(value, State):
+            out[name] = value.value
+        else:
+            out[name] = value
+    return out
+
+
+class JobStore:
+    def __init__(self, path: Path | str):
+        self._db = sqlite3.connect(path, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self._db.close()
+
+    def create(self, chat_id: int, message_id: int, raw_text: str, entry: Entry) -> Job:
+        now = _now()
+        cols = _columns(
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "raw_text": raw_text,
+                "word": entry.word,
+                "terms": [[t.original, t.lookup] for t in entry.terms],
+                "state": State.RECEIVED,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        cur = self._db.execute(
+            f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+            list(cols.values()),
+        )
+        return self.get(cur.lastrowid)
+
+    def get(self, job_id: int) -> Job | None:
+        row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return Job.from_row(row) if row else None
+
+    def list(self, states: Iterable[State]) -> list[Job]:
+        states = [State(s).value for s in states]
+        rows = self._db.execute(
+            f"SELECT * FROM jobs WHERE state IN ({', '.join('?' * len(states))}) ORDER BY id",
+            states,
+        ).fetchall()
+        return [Job.from_row(r) for r in rows]
+
+    def update(self, job_id: int, **fields: Any) -> Job:
+        self._set(job_id, fields)
+        return self.get(job_id)
+
+    def transition(
+        self, job_id: int, from_states: State | Iterable[State], to_state: State, **fields: Any
+    ) -> bool:
+        """Move a job to ``to_state`` only if it is in one of ``from_states``.
+
+        Returns False if the job was elsewhere, e.g. a second tap on the same keyboard.
+        """
+        if isinstance(from_states, State):
+            from_states = [from_states]
+        from_values = [State(s).value for s in from_states]
+        return self._set(job_id, {**fields, "state": to_state}, from_values) == 1
+
+    def _set(self, job_id: int, fields: dict[str, Any], from_states: list[str] | None = None) -> int:
+        cols = _columns({**fields, "updated_at": _now()})
+        sql = f"UPDATE jobs SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?"
+        params = [*cols.values(), job_id]
+        if from_states is not None:
+            sql += f" AND state IN ({', '.join('?' * len(from_states))})"
+            params += from_states
+        return self._db.execute(sql, params).rowcount

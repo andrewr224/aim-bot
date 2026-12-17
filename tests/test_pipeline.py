@@ -1,0 +1,219 @@
+import base64
+import io
+import json
+
+import httpx
+import pytest
+import respx
+from PIL import Image
+
+from anki_bot import pipeline as pipeline_mod
+from anki_bot.anki import AnkiError, AnkiUnavailable
+from anki_bot.config import Settings
+from anki_bot.images import Candidate, SearchResult
+from anki_bot.parser import parse_entry
+from anki_bot.pipeline import Pipeline, format_summary, note_fields
+from anki_bot.store import JobStore, State
+from anki_bot.translate import TranslationError
+
+ANKI = "http://anki.test:8765"
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def jpeg(size=(1200, 800)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, "teal").save(buf, "JPEG")
+    return buf.getvalue()
+
+
+class FakeTranslator:
+    def __init__(self, fail=False):
+        self.fail = fail
+
+    async def translate(self, texts):
+        if self.fail:
+            raise TranslationError("DeepL quota for this month is used up.")
+        return [f"the {t.split()[-1]}-en" for t in texts]
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings.from_env({"DATA_DIR": str(tmp_path), "ANKI_CONNECT_URL": ANKI})
+
+
+@pytest.fixture
+def make_pipeline(settings, monkeypatch):
+    stores = []
+    searches = []
+
+    async def fake_find(client, query, *, pexafy_key, pixabay_key):
+        searches.append(query)
+        return SearchResult(
+            candidates=[Candidate(f"https://img.test/{i}", "Pexels", jpeg()) for i in range(3)],
+            problems=["Pixabay rate limit reached"],
+        )
+
+    monkeypatch.setattr(pipeline_mod, "find_candidates", fake_find)
+
+    def make(translator=None):
+        store = JobStore(settings.db_path)
+        stores.append(store)
+        p = Pipeline(settings, store, translator or FakeTranslator(), http=None)
+        p.searches = searches
+        return p
+
+    yield make
+    for s in stores:
+        s.close()
+
+
+def intake(p, text="la alacena, la despensa"):
+    return p.store.create(1, 10, text, parse_entry(text))
+
+
+def anki_mock(add_result=1234, add_error=None):
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if body["action"] == "addNote" and add_error:
+            return httpx.Response(200, json={"result": None, "error": add_error})
+        result = body["params"]["filename"] if body["action"] == "storeMediaFile" else add_result
+        return httpx.Response(200, json={"result": result, "error": None})
+
+    respx.post(ANKI).mock(side_effect=handler)
+    return calls
+
+
+async def test_enrich_translates_and_saves_candidates(make_pipeline):
+    p = make_pipeline()
+    job = await p.enrich(intake(p))
+    assert job.state is State.ENRICHED
+    assert (job.translation, job.translation_source) == ("alacena-en, despensa-en", "DeepL")
+    assert p.searches == ["alacena-en"]
+    assert [c["file"] for c in job.image_candidates] == ["cand_1", "cand_2", "cand_3"]
+    assert p.candidate_data(job) == [jpeg()] * 3
+    assert job.warnings == ["Pictures: Pixabay rate limit reached"]
+
+
+async def test_failed_translation_marks_job_failed(make_pipeline):
+    p = make_pipeline(FakeTranslator(fail=True))
+    job = intake(p, "gato")
+    with pytest.raises(TranslationError):
+        await p.enrich(job)
+    job = p.store.get(job.id)
+    assert job.state is State.FAILED
+    assert "quota" in job.error
+
+
+@respx.mock
+async def test_pick_then_add(make_pipeline, settings):
+    p = make_pipeline()
+    job = await p.enrich(intake(p))
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+
+    assert await p.choose(p.store.get(job.id), 2)
+    job = p.store.get(job.id)
+    assert job.state is State.READY
+    assert job.chosen_image == f"pic_alacena_{job.id}.jpg"
+    assert max(Image.open(p.media_dir(job.id) / job.chosen_image).size) == 480
+
+    calls = anki_mock()
+    added = await p.try_add(job.id)
+    assert added.state is State.ADDED
+    assert [c["action"] for c in calls] == ["storeMediaFile", "addNote"]
+    note = calls[1]["params"]["note"]
+    assert note["fields"]["Picture"] == f'<img src="{job.chosen_image}">'
+    assert note["fields"]["Translation"] == "alacena-en, despensa-en"
+    assert base64.b64decode(calls[0]["params"]["data"])[:2] == b"\xff\xd8"
+    assert not p.media_dir(job.id).exists()  # cleaned up after ADDED
+
+
+async def test_second_tap_is_refused(make_pipeline):
+    p = make_pipeline()
+    job = await p.enrich(intake(p))
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    first = p.store.get(job.id)
+    assert await p.choose(first, None)
+    assert not await p.choose(p.store.get(job.id), 1)  # state is READY now
+    assert not await p.choose(first, 1)  # a stale copy loses the race in SQL
+    assert p.store.get(job.id).chosen_image is None
+
+
+@respx.mock
+async def test_anki_closed_keeps_job_ready_until_it_opens(make_pipeline):
+    p = make_pipeline()
+    job = await p.enrich(intake(p))
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    await p.choose(p.store.get(job.id), None)
+
+    respx.post(ANKI).mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(AnkiUnavailable):
+        await p.try_add(job.id)
+    assert p.store.get(job.id).state is State.READY
+
+    respx.reset()
+    calls = anki_mock()
+    assert (await p.try_add(job.id)).state is State.ADDED
+    assert [c["action"] for c in calls] == ["addNote"]  # skipped: no picture to store
+    assert await p.try_add(job.id) is None  # already added
+
+
+@respx.mock
+async def test_refused_note_fails_job(make_pipeline):
+    p = make_pipeline()
+    job = intake(p, "gato = cat")
+    p.store.update(job.id, state=State.READY)
+    anki_mock(add_error="cannot create note because it is a duplicate")
+    with pytest.raises(AnkiError):
+        await p.try_add(job.id)
+    job = p.store.get(job.id)
+    assert job.state is State.FAILED and "duplicate" in job.error
+
+
+async def test_restart_keeps_everything(make_pipeline, settings):
+    p = make_pipeline()
+    job = await p.enrich(intake(p))
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    p.store.close()
+
+    p2 = make_pipeline()
+    job = p2.store.get(job.id)
+    assert job.state is State.AWAITING_CHOICE
+    assert len(p2.candidate_data(job)) == 3
+    assert await p2.choose(job, 1)
+
+
+def test_note_fields_escape_html_and_list_sounds(settings, tmp_path):
+    store = JobStore(tmp_path / "x.db")
+    job = store.create(1, 2, "el <gato>", parse_entry("el <gato>"))
+    job = store.update(job.id, translation="cat & dog", audio_files=["a.mp3", "b.mp3"])
+    assert note_fields(settings, job, "pic_gato_1.jpg") == {
+        "Word": "el &lt;gato&gt;",
+        "Translation": "cat &amp; dog",
+        "Pronunciation": "[sound:a.mp3] [sound:b.mp3]",
+        "Picture": '<img src="pic_gato_1.jpg">',
+    }
+    assert note_fields(settings, job, None)["Picture"] == ""
+    store.close()
+
+
+def test_summary(tmp_path):
+    store = JobStore(tmp_path / "x.db")
+    text = "la alacena, la despensa"
+    job = store.create(1, 2, text, parse_entry(text))
+    job = store.update(
+        job.id, translation="cupboard, pantry", chosen_image="p.jpg",
+        warnings=["Pictures: Pexafy quota for this month is used up"],
+    )
+    assert format_summary(job) == (
+        "✅ Added: la alacena, la despensa — cupboard, pantry · 🔊 0/2 · 🖼 yes\n"
+        "⚠️ Pictures: Pexafy quota for this month is used up"
+    )
+    store.close()

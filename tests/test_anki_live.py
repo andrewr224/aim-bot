@@ -50,34 +50,45 @@ async def test_text_only_note():
                 await anki.delete_notes([note_id])
 
 
-async def test_note_with_picture():
+async def test_note_with_picture(tmp_path):
+    """The full READY → ADDED path: picture compressed, stored and linked in the note."""
     import io
+    from dataclasses import replace
 
     from PIL import Image
 
-    from anki_bot.bot import PendingJob, add_to_anki
-    from anki_bot.images import compress
     from anki_bot.parser import parse_entry
+    from anki_bot.pipeline import Pipeline
+    from anki_bot.store import JobStore, State
 
-    settings = Settings.from_env()
+    settings = replace(Settings.from_env(), data_dir=tmp_path)
+    store = JobStore(settings.db_path)
+    pipeline = Pipeline(settings, store, translator=None, http=None)
+
+    text = f"la prueba{int(time.time())} = test"
+    job = store.create(0, 0, text, parse_entry(text))
     buf = io.BytesIO()
     Image.new("RGB", (1200, 800), "orange").save(buf, "PNG")
-    picture = compress(buf.getvalue(), settings.image_max_side, settings.image_keep_max_kb)
-
-    job = PendingJob(
-        id=f"{int(time.time()) % 10**8:08d}", entry=parse_entry(f"la prueba {time.time()}"),
-        translation="test", candidates=[], problems=[], chat_id=0, message_id=0,
+    pipeline.media_dir(job.id).mkdir(parents=True)
+    (pipeline.media_dir(job.id) / "cand_1").write_bytes(buf.getvalue())
+    job = store.update(
+        job.id, translation="test", state=State.AWAITING_CHOICE,
+        image_candidates=[{"file": "cand_1", "source": "test", "url": ""}],
     )
-    note_id = await add_to_anki(settings, job, picture)
+    assert await pipeline.choose(job, 1)
+    job = await pipeline.try_add(job.id)
+    assert job.state is State.ADDED
+
     async with AnkiClient(settings.anki_connect_url) as anki:
-        info = (await anki.notes_info([note_id]))[0]
-        value = info["fields"][settings.field_picture]["value"]
+        note_ids = await anki.find_notes(f'deck:"{settings.anki_deck}" "{settings.field_word}:{job.word}"')
+        assert len(note_ids) == 1
+        value = (await anki.notes_info(note_ids))[0]["fields"][settings.field_picture]["value"]
         name = value.split('"')[1]
         try:
-            assert name.startswith("pic_prueba-") and name.endswith(f"_{job.id}.jpg")
-            assert value == f'<img src="{name}">'
+            assert value == f'<img src="{job.chosen_image}">' and name == job.chosen_image
             assert await anki.invoke("retrieveMediaFile", filename=name), "picture missing from media"
         finally:
             if not os.environ.get("ANKI_LIVE_KEEP"):
-                await anki.delete_notes([note_id])
+                await anki.delete_notes(note_ids)
                 await anki.invoke("deleteMediaFile", filename=name)
+    store.close()

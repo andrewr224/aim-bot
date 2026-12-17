@@ -1,18 +1,16 @@
-"""Telegram handlers (milestone 6: parse, translate, pick a picture, add to Anki).
+"""Telegram handlers, keyboards and the retry job (PLAN.md §4, §5).
 
-Jobs waiting for a picture choice live in memory until the SQLite store
-(milestone 7), so a restart makes their keyboards expire.
+Jobs live in SQLite, so keyboards keep working across restarts, and notes
+chosen while Anki is closed are added by a retry that runs every 60 s.
 """
 
 from __future__ import annotations
 
-import asyncio
 import html
 import logging
-import secrets
-from dataclasses import dataclass
 
 from telegram import (
+    Bot,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
@@ -34,26 +32,25 @@ from telegram.ext import (
 from . import net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_setup
 from .config import Settings
-from .images import Candidate, compress, find_candidates, image_query
-from .parser import HELP_TEXT, Entry, ParseError, parse_entry, slugify
-from .translate import DeepLTranslator, TranslationError, translate_entry
+from .parser import HELP_TEXT, Entry, ParseError, parse_entry
+from .pipeline import Pipeline, format_summary
+from .store import Job, JobStore, State
+from .translate import DeepLTranslator, TranslationError
 
 log = logging.getLogger(__name__)
 
-
-@dataclass
-class PendingJob:
-    id: str
-    entry: Entry
-    translation: str
-    candidates: list[Candidate]
-    problems: list[str]
-    chat_id: int
-    message_id: int  # the user's message; the summary replies to it
-    busy: bool = False
+RETRY_INTERVAL = 60  # seconds, PLAN §5
 
 
-def picker_keyboard(job_id: str, n_candidates: int) -> InlineKeyboardMarkup:
+def format_entry(entry: Entry, translation: str, source: str) -> str:
+    lines = [f"<b>Word:</b> {html.escape(entry.word)}"]
+    for term in entry.terms:
+        lines.append(f"• {html.escape(term.original)} → lookup <i>{html.escape(term.lookup)}</i>")
+    lines.append(f"<b>Translation:</b> {html.escape(translation)} <i>({source})</i>")
+    return "\n".join(lines)
+
+
+def picker_keyboard(job_id: int, n_candidates: int) -> InlineKeyboardMarkup:
     rows = []
     if n_candidates:
         rows.append(
@@ -70,33 +67,8 @@ def picker_keyboard(job_id: str, n_candidates: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def note_fields(settings: Settings, job: PendingJob, picture_file: str | None) -> dict[str, str]:
-    """Anki fields are HTML, so the text is escaped. The last field is never written."""
-    picture = f'<img src="{html.escape(picture_file)}">' if picture_file else ""
-    return {
-        settings.field_word: html.escape(job.entry.word, quote=False),
-        settings.field_translation: html.escape(job.translation, quote=False),
-        settings.field_audio: "",  # Forvo (milestone 5) is not built yet
-        settings.field_picture: picture,
-    }
-
-
-def format_summary(job: PendingJob, has_picture: bool) -> str:
-    text = (
-        f"✅ Added: {job.entry.word} — {job.translation}"
-        f" · 🔊 0/{len(job.entry.terms)} · 🖼 {'yes' if has_picture else 'no'}"
-    )
-    for problem in job.problems:
-        text += f"\n⚠️ {problem}"
-    return text
-
-
-def format_entry(entry: Entry, translation: str, source: str) -> str:
-    lines = [f"<b>Word:</b> {html.escape(entry.word)}"]
-    for term in entry.terms:
-        lines.append(f"• {html.escape(term.original)} → lookup <i>{html.escape(term.lookup)}</i>")
-    lines.append(f"<b>Translation:</b> {html.escape(translation)} <i>({source})</i>")
-    return "\n".join(lines)
+def reply_to(job: Job) -> ReplyParameters:
+    return ReplyParameters(job.message_id, allow_sending_without_reply=True)
 
 
 async def guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -116,6 +88,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(HELP_TEXT)
 
 
+# --- intake: RECEIVED → ENRICHED → AWAITING_CHOICE ---
+
+
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     try:
@@ -124,122 +99,136 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         log.info("message %s: could not parse", message.message_id)
         await message.reply_text(str(exc))
         return
-    log.info("message %s: parsed %r (%d terms)", message.message_id, entry.word, len(entry.terms))
 
-    try:
-        translation, source = await translate_entry(entry, context.bot_data["translator"])
-    except TranslationError as exc:
-        log.warning("message %s: translation failed: %s", message.message_id, exc)
-        await message.reply_text(
-            f"⚠️ {exc}\nResend it with the English, for example: {entry.word} = …",
-            do_quote=True,
-        )
-        return
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.create(message.chat_id, message.message_id, message.text, entry)
+    log.info("job %s: parsed %r (%d terms)", job.id, entry.word, len(entry.terms))
+    await process(context.bot, pipeline, job)
 
-    settings: Settings = context.bot_data["settings"]
-    result = await find_candidates(
-        context.bot_data["http"],
-        image_query(translation, entry.terms[0].lookup),
-        pexafy_key=settings.pexafy_api_key,
-        pixabay_key=settings.pixabay_api_key,
-    )
-    job = PendingJob(
-        id=secrets.token_hex(4),
-        entry=entry,
-        translation=translation,
-        candidates=result.candidates,
-        problems=[f"Pictures: {p}" for p in result.problems],
-        chat_id=message.chat_id,
-        message_id=message.message_id,
-    )
 
+async def process(bot: Bot, pipeline: Pipeline, job: Job) -> None:
+    """Take a job from RECEIVED or ENRICHED to AWAITING_CHOICE."""
+    if job.state is State.RECEIVED:
+        try:
+            job = await pipeline.enrich(job)
+        except TranslationError as exc:
+            log.warning("job %s: translation failed: %s", job.id, exc)
+            await bot.send_message(
+                job.chat_id,
+                f"⚠️ {exc}\nResend it with the English, for example: {job.word} = …",
+                reply_parameters=reply_to(job),
+            )
+            return
+    await send_picker(bot, pipeline, job)
+
+
+async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
     # An album cannot carry buttons, so the keyboard follows in its own message.
     photos = [
-        InputMediaPhoto(c.data, caption=f"{i} · {c.source}")
-        for i, c in enumerate(job.candidates, start=1)
+        InputMediaPhoto(data, caption=f"{i} · {c['source']}")
+        for i, (c, data) in enumerate(
+            zip(job.image_candidates, pipeline.candidate_data(job), strict=True), start=1
+        )
     ]
     if len(photos) > 1:
-        await message.reply_media_group(photos, do_quote=True)
+        await bot.send_media_group(job.chat_id, photos, reply_parameters=reply_to(job))
     elif photos:
-        await message.reply_photo(photos[0].media, caption=photos[0].caption, do_quote=True)
-
-    text = format_entry(entry, translation, source)
-    for problem in job.problems:
-        text += f"\n⚠️ {html.escape(problem)}"
-    text += "\n\nPick a picture:" if photos else "\n\nNo pictures found."
-    await message.reply_html(text, reply_markup=picker_keyboard(job.id, len(photos)), do_quote=True)
-    context.bot_data["pending"][job.id] = job
-
-
-async def add_to_anki(settings: Settings, job: PendingJob, picture: bytes | None) -> int:
-    """Store the picture and add the note; returns its id. Raises AnkiUnavailable or AnkiError."""
-    async with AnkiClient(settings.anki_connect_url) as anki:
-        picture_file = None
-        if picture is not None:
-            name = f"pic_{slugify(job.entry.terms[0].lookup)}_{job.id}.jpg"
-            picture_file = await anki.store_media_file(name, picture)
-        note_id = await anki.add_note(
-            settings.anki_deck, settings.anki_note_type, note_fields(settings, job, picture_file)
+        await bot.send_photo(
+            job.chat_id, photos[0].media, caption=photos[0].caption, reply_parameters=reply_to(job)
         )
-    log.info("job %s: added note %s for %r", job.id, note_id, job.entry.word)
-    return note_id
+
+    text = format_entry(job.entry, job.translation, job.translation_source)
+    for warning in job.warnings:
+        text += f"\n⚠️ {html.escape(warning)}"
+    text += "\n\nPick a picture:" if photos else "\n\nNo pictures found."
+    await bot.send_message(
+        job.chat_id,
+        text,
+        parse_mode="HTML",
+        reply_markup=picker_keyboard(job.id, len(photos)),
+        reply_parameters=reply_to(job),
+    )
+    pipeline.store.transition(job.id, State.ENRICHED, State.AWAITING_CHOICE)
+
+
+# --- choice: AWAITING_CHOICE → READY → ADDED ---
 
 
 async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """A tap on [1]–[4] or Skip: this is the approval to add the note."""
     query = update.callback_query
     action, job_id, *rest = query.data.split(":")
-    pending: dict[str, PendingJob] = context.bot_data["pending"]
-    job = pending.get(job_id)
-    if job is None:
-        await query.answer("This choice has expired. Send the word again.", show_alert=True)
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.get(int(job_id))
+
+    number = int(rest[0]) if action == "pick" else None
+    if job is None or not await pipeline.choose(job, number):
+        await query.answer("This one is already handled.")
         await query.edit_message_reply_markup(None)
         return
-    if job.busy:
-        await query.answer("Already adding it…")
-        return
+    await query.answer()
+    await query.edit_message_reply_markup(None)
+    await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
 
-    job.busy = True
+
+async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: bool) -> bool:
+    """Try to add a READY job and reply with the outcome. Returns False if Anki is closed."""
     try:
-        await query.answer()
-        settings: Settings = context.bot_data["settings"]
-        picture = None
-        if action == "pick":
-            chosen = job.candidates[int(rest[0]) - 1]
-            picture = await asyncio.to_thread(
-                compress, chosen.data, settings.image_max_side, settings.image_keep_max_kb
+        job = await pipeline.try_add(job_id)
+    except AnkiUnavailable:
+        if tell_if_closed:
+            job = pipeline.store.get(job_id)
+            await bot.send_message(
+                job.chat_id,
+                "⏳ Anki isn't open. The note will be added as soon as it is.",
+                reply_parameters=reply_to(job),
             )
-            log.info(
-                "job %s: picture %s from %s, %d → %d bytes",
-                job.id, rest[0], chosen.source, len(chosen.data), len(picture),
-            )
-        await query.edit_message_reply_markup(None)
-
-        reply_to = ReplyParameters(job.message_id, allow_sending_without_reply=True)
-        try:
-            await add_to_anki(settings, job, picture)
-        except AnkiUnavailable:
-            log.warning("job %s: Anki is not reachable", job.id)
-            await query.edit_message_reply_markup(picker_keyboard(job.id, len(job.candidates)))
-            await context.bot.send_message(
-                job.chat_id, "⚠️ Anki isn't open. Open it and tap your choice again.",
-                reply_parameters=reply_to,
-            )
-            return
-        except AnkiError as exc:
-            log.warning("job %s: Anki refused the note: %s", job.id, exc)
-            pending.pop(job.id, None)
-            await context.bot.send_message(
-                job.chat_id, f"⚠️ Anki refused the note: {exc}", reply_parameters=reply_to
-            )
-            return
-
-        pending.pop(job.id, None)
-        await context.bot.send_message(
-            job.chat_id, format_summary(job, picture is not None), reply_parameters=reply_to
+        return False
+    except AnkiError as exc:
+        job = pipeline.store.get(job_id)
+        log.warning("job %s: Anki refused the note: %s", job_id, exc)
+        await bot.send_message(
+            job.chat_id, f"⚠️ Anki refused the note: {exc}", reply_parameters=reply_to(job)
         )
-    finally:
-        job.busy = False
+        return True
+    if job is not None:
+        await bot.send_message(job.chat_id, format_summary(job), reply_parameters=reply_to(job))
+    return True
+
+
+async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Every 60 s: add the READY jobs, stopping at the first sign that Anki is closed."""
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    ready = pipeline.store.list([State.READY])
+    for job in ready:
+        if not await add_job(context.bot, pipeline, job.id, tell_if_closed=False):
+            if not context.bot_data.get("anki_down"):
+                log.warning("Anki is not reachable; %d note(s) waiting", len(ready))
+            context.bot_data["anki_down"] = True
+            return
+    if ready and context.bot_data.pop("anki_down", False):
+        log.info("Anki is back; queued notes added")
+
+
+# --- startup and shutdown ---
+
+
+async def resume(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs once at startup: pick up jobs that a stop interrupted.
+
+    READY jobs are left to the retry job.
+    """
+    app = context.application
+    pipeline: Pipeline = app.bot_data["pipeline"]
+    for job in pipeline.store.list([State.RECEIVED, State.ENRICHED]):
+        log.info("job %s: resuming from %s", job.id, job.state)
+        try:
+            await process(app.bot, pipeline, job)
+        except Exception:
+            log.exception("job %s: could not resume", job.id)
+    waiting = pipeline.store.list([State.AWAITING_CHOICE, State.READY])
+    if waiting:
+        log.info("%d job(s) waiting for a choice or for Anki", len(waiting))
 
 
 async def post_init(app: Application) -> None:
@@ -254,16 +243,17 @@ async def post_init(app: Application) -> None:
             problems = await check_setup(anki, settings)
         except AnkiUnavailable:
             log.warning("Anki is not reachable at %s; notes will wait in the queue", settings.anki_connect_url)
-            return
+            problems = None
     if problems:
         for problem in problems:
             log.error("Anki setup: %s", problem)
-    else:
+    elif problems is not None:
         log.info("Anki setup OK: deck %r, note type %r", settings.anki_deck, settings.anki_note_type)
 
 
 async def post_shutdown(app: Application) -> None:
     await app.bot_data["http"].aclose()
+    app.bot_data["pipeline"].store.close()
 
 
 def build_application(settings: Settings) -> Application:
@@ -271,14 +261,19 @@ def build_application(settings: Settings) -> Application:
     settings.require("allowed_user_id")
     translator = DeepLTranslator(settings.require("deepl_api_key"))
 
+    settings.media_dir.mkdir(parents=True, exist_ok=True)
+    store = JobStore(settings.db_path)
+    http = net.new_client()
+
     app = ApplicationBuilder().token(token).post_init(post_init).post_shutdown(post_shutdown).build()
     app.bot_data["settings"] = settings
-    app.bot_data["translator"] = translator
-    app.bot_data["http"] = net.new_client()
-    app.bot_data["pending"] = {}
+    app.bot_data["http"] = http
+    app.bot_data["pipeline"] = Pipeline(settings, store, translator, http)
 
     app.add_handler(TypeHandler(Update, guard), group=-1)
     app.add_handler(CommandHandler(["start", "help"], cmd_help))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-    app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):"))
+    app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
+    app.job_queue.run_once(resume, when=1)
+    app.job_queue.run_repeating(retry_ready, interval=RETRY_INTERVAL, first=10)
     return app
