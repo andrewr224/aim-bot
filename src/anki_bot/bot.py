@@ -35,7 +35,7 @@ from . import net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_setup
 from .config import Settings
 from .parser import HELP_TEXT, Entry, ParseError, parse_entry
-from .pipeline import Pipeline, format_summary
+from .pipeline import DuplicateFound, Match, Pipeline, format_summary
 from .store import Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError
 
@@ -67,6 +67,38 @@ def picker_keyboard(job_id: int, n_candidates: int) -> InlineKeyboardMarkup:
             [InlineKeyboardButton("Skip → add without picture", callback_data=f"skip:{job_id}")]
         )
     return InlineKeyboardMarkup(rows)
+
+
+def duplicate_keyboard(job_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[
+            InlineKeyboardButton("Add anyway", callback_data=f"dup_yes:{job_id}"),
+            InlineKeyboardButton("Cancel", callback_data=f"dup_no:{job_id}"),
+        ]]
+    )
+
+
+def format_duplicates(word: str, matches: list[Match]) -> str:
+    if not matches:
+        return f"⚠️ Anki already has a note for <b>{html.escape(word)}</b>.\nAdd it anyway?"
+    lines = ["⚠️ Already in Anki:"]
+    for m in matches:
+        line = f"• <b>{html.escape(m.word)}</b>"
+        if m.translation:
+            line += f" — {html.escape(m.translation)}"
+        lines.append(line)
+    lines.append(f"\nAdd <b>{html.escape(word)}</b> anyway?")
+    return "\n".join(lines)
+
+
+async def ask_duplicate(bot: Bot, job: Job, matches: list[Match]) -> None:
+    await bot.send_message(
+        job.chat_id,
+        format_duplicates(job.word, matches),
+        parse_mode="HTML",
+        reply_markup=duplicate_keyboard(job.id),
+        reply_parameters=reply_to(job),
+    )
 
 
 def reply_to(job: Job) -> ReplyParameters:
@@ -109,7 +141,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def process(bot: Bot, pipeline: Pipeline, job: Job) -> None:
-    """Take a job from RECEIVED or ENRICHED to AWAITING_CHOICE."""
+    """Take a job from RECEIVED or ENRICHED to AWAITING_CHOICE, or to CONFIRM_DUPLICATE."""
     if job.state is State.RECEIVED:
         try:
             job = await pipeline.enrich(job)
@@ -121,6 +153,10 @@ async def process(bot: Bot, pipeline: Pipeline, job: Job) -> None:
                 reply_parameters=reply_to(job),
             )
             return
+    matches = await pipeline.check_before_picker(job)
+    if matches:
+        await ask_duplicate(bot, job, matches)
+        return
     await send_picker(bot, pipeline, job)
 
 
@@ -175,6 +211,33 @@ async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
 
 
+# --- duplicate answer: CONFIRM_DUPLICATE(_READY) → ENRICHED / READY / CANCELLED ---
+
+
+async def on_duplicate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A tap on Add anyway / Cancel."""
+    query = update.callback_query
+    action, job_id = query.data.split(":")
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    new_state = pipeline.decide_duplicate(int(job_id), add_anyway=action == "dup_yes")
+    if new_state is None:
+        await best_effort(query.answer("This one is already handled."), "answer a repeat tap")
+        await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+        return
+    await best_effort(query.answer(), "answer the tap")
+    await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+
+    job = pipeline.store.get(int(job_id))
+    if new_state is State.CANCELLED:
+        await context.bot.send_message(
+            job.chat_id, f"🚫 Cancelled: {job.word}", reply_parameters=reply_to(job)
+        )
+    elif new_state is State.ENRICHED:
+        await send_picker(context.bot, pipeline, job)
+    else:  # READY: the picture was chosen before the duplicate turned up
+        await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
+
+
 async def best_effort(call: Awaitable, what: str) -> None:
     """Await a cosmetic Telegram call; log a refusal in one line instead of failing."""
     try:
@@ -187,6 +250,9 @@ async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: 
     """Try to add a READY job and reply with the outcome. Returns False if Anki is closed."""
     try:
         job = await pipeline.try_add(job_id)
+    except DuplicateFound as exc:
+        await ask_duplicate(bot, pipeline.store.get(job_id), exc.matches)
+        return True
     except AnkiUnavailable:
         if tell_if_closed:
             job = pipeline.store.get(job_id)
@@ -238,9 +304,11 @@ async def resume(context: ContextTypes.DEFAULT_TYPE) -> None:
             await process(app.bot, pipeline, job)
         except Exception:
             log.exception("job %s: could not resume", job.id)
-    waiting = pipeline.store.list([State.AWAITING_CHOICE, State.READY])
+    waiting = pipeline.store.list(
+        [State.CONFIRM_DUPLICATE, State.AWAITING_CHOICE, State.READY, State.CONFIRM_DUPLICATE_READY]
+    )
     if waiting:
-        log.info("%d job(s) waiting for a choice or for Anki", len(waiting))
+        log.info("%d job(s) waiting for an answer or for Anki", len(waiting))
 
 
 async def post_init(app: Application) -> None:
@@ -296,6 +364,7 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CommandHandler(["start", "help"], cmd_help))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
+    app.add_handler(CallbackQueryHandler(on_duplicate, pattern=r"^dup_(yes|no):\d+$"))
     app.add_error_handler(on_error)
     app.job_queue.run_once(resume, when=1)
     app.job_queue.run_repeating(retry_ready, interval=RETRY_INTERVAL, first=10)

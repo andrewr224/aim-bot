@@ -12,7 +12,14 @@ from anki_bot.anki import AnkiError, AnkiUnavailable
 from anki_bot.config import Settings
 from anki_bot.images import Candidate, SearchResult
 from anki_bot.parser import parse_entry
-from anki_bot.pipeline import Pipeline, format_summary, note_fields
+from anki_bot.pipeline import (
+    DuplicateFound,
+    Match,
+    Pipeline,
+    duplicate_query,
+    format_summary,
+    note_fields,
+)
 from anki_bot.store import JobStore, State
 from anki_bot.translate import TranslationError
 
@@ -76,15 +83,31 @@ def intake(p, text="la alacena, la despensa"):
     return p.store.create(1, 10, text, parse_entry(text))
 
 
-def anki_mock(add_result=1234, add_error=None):
+def anki_mock(add_result=1234, add_error=None, existing=None):
+    """AnkiConnect fake. ``existing`` maps note id → (Word, Translation) for findNotes."""
     calls = []
+    existing = existing or {}
 
     def handler(request):
         body = json.loads(request.content)
         calls.append(body)
-        if body["action"] == "addNote" and add_error:
+        action = body["action"]
+        if action == "addNote" and add_error:
             return httpx.Response(200, json={"result": None, "error": add_error})
-        result = body["params"]["filename"] if body["action"] == "storeMediaFile" else add_result
+        if action == "findNotes":
+            result = list(existing)
+        elif action == "notesInfo":
+            result = [
+                {"noteId": i, "fields": {
+                    "Word": {"value": existing[i][0], "order": 0},
+                    "Translation": {"value": existing[i][1], "order": 1},
+                }}
+                for i in body["params"]["notes"]
+            ]
+        elif action == "storeMediaFile":
+            result = body["params"]["filename"]
+        else:
+            result = add_result
         return httpx.Response(200, json={"result": result, "error": None})
 
     respx.post(ANKI).mock(side_effect=handler)
@@ -127,11 +150,11 @@ async def test_pick_then_add(make_pipeline, settings):
     calls = anki_mock()
     added = await p.try_add(job.id)
     assert added.state is State.ADDED
-    assert [c["action"] for c in calls] == ["storeMediaFile", "addNote"]
-    note = calls[1]["params"]["note"]
+    assert [c["action"] for c in calls] == ["findNotes", "findNotes", "storeMediaFile", "addNote"]
+    note = calls[3]["params"]["note"]
     assert note["fields"]["Picture"] == f'<img src="{job.chosen_image}">'
     assert note["fields"]["Translation"] == "alacena-en, despensa-en"
-    assert base64.b64decode(calls[0]["params"]["data"])[:2] == b"\xff\xd8"
+    assert base64.b64decode(calls[2]["params"]["data"])[:2] == b"\xff\xd8"
     assert not p.media_dir(job.id).exists()  # cleaned up after ADDED
 
 
@@ -161,7 +184,7 @@ async def test_anki_closed_keeps_job_ready_until_it_opens(make_pipeline):
     respx.reset()
     calls = anki_mock()
     assert (await p.try_add(job.id)).state is State.ADDED
-    assert [c["action"] for c in calls] == ["addNote"]  # skipped: no picture to store
+    assert [c["action"] for c in calls] == ["findNotes", "findNotes", "addNote"]  # no picture
     assert await p.try_add(job.id) is None  # already added
 
 
@@ -170,11 +193,11 @@ async def test_refused_note_fails_job(make_pipeline):
     p = make_pipeline()
     job = intake(p, "gato = cat")
     p.store.update(job.id, state=State.READY)
-    anki_mock(add_error="cannot create note because it is a duplicate")
+    anki_mock(add_error="deck was not found: Spanish")
     with pytest.raises(AnkiError):
         await p.try_add(job.id)
     job = p.store.get(job.id)
-    assert job.state is State.FAILED and "duplicate" in job.error
+    assert job.state is State.FAILED and "deck" in job.error
 
 
 async def test_restart_keeps_everything(make_pipeline, settings):
@@ -301,11 +324,123 @@ async def test_add_uploads_audio_and_fills_pronunciation(forvo_pipeline):
 
     calls = anki_mock()
     await p.try_add(job.id)
-    assert [c["action"] for c in calls] == ["storeMediaFile", "storeMediaFile", "addNote"]
-    assert [c["params"]["filename"] for c in calls[:2]] == [
+    assert [c["action"] for c in calls] == [
+        "findNotes", "findNotes", "storeMediaFile", "storeMediaFile", "addNote"
+    ]
+    assert [c["params"]["filename"] for c in calls[2:4]] == [
         f"forvo_alacena_{job.id}.mp3",
         f"forvo_mesa_{job.id}.mp3",
     ]
-    assert base64.b64decode(calls[0]["params"]["data"]).startswith(b"ID3")
-    fields = calls[2]["params"]["note"]["fields"]
+    assert base64.b64decode(calls[2]["params"]["data"]).startswith(b"ID3")
+    fields = calls[4]["params"]["note"]["fields"]
     assert fields["Pronunciation"] == f"[sound:forvo_alacena_{job.id}.mp3] [sound:forvo_mesa_{job.id}.mp3]"
+
+
+# --- m8: duplicate check ---
+
+
+def test_duplicate_query_escapes_search_specials(settings):
+    assert duplicate_query(settings, "echar de menos") == (
+        'deck:"Spanish" note:"Picture Words" "Word:*echar de menos*"'
+    )
+    assert duplicate_query(settings, 'a*b_c"d:e') == (
+        'deck:"Spanish" note:"Picture Words" "Word:*a\\*b\\_c\\"d\\:e*"'
+    )
+
+
+async def enriched(p, text="la alacena, la despensa"):
+    return await p.enrich(intake(p, text))
+
+
+@respx.mock
+async def test_duplicate_before_picker_asks(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p)
+    calls = anki_mock(existing={7: ("la <b>alacena</b>", "cupboard &amp; shelf")})
+    matches = await p.check_before_picker(job)
+    assert matches == [Match("la alacena", "cupboard & shelf")]
+    assert [c["params"]["query"] for c in calls if c["action"] == "findNotes"] == [
+        'deck:"Spanish" note:"Picture Words" "Word:*alacena*"',
+        'deck:"Spanish" note:"Picture Words" "Word:*despensa*"',
+    ]
+    assert p.store.get(job.id).state is State.CONFIRM_DUPLICATE
+
+
+@respx.mock
+async def test_no_duplicate_means_no_question(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p)
+    anki_mock()
+    assert await p.check_before_picker(job) == []
+    assert p.store.get(job.id).state is State.ENRICHED
+
+
+@respx.mock
+async def test_anki_closed_defers_the_check(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p)
+    respx.post(ANKI).mock(side_effect=httpx.ConnectError("refused"))
+    assert await p.check_before_picker(job) == []
+    assert p.store.get(job.id).state is State.ENRICHED
+
+
+@respx.mock
+async def test_add_anyway_before_picker_goes_back_and_skips_the_check(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p)
+    anki_mock(existing={7: ("alacena", "cupboard")})
+    await p.check_before_picker(job)
+
+    assert p.decide_duplicate(job.id, add_anyway=True) is State.ENRICHED
+    job = p.store.get(job.id)
+    assert job.allow_duplicate
+    respx.reset()
+    assert await p.check_before_picker(job) == []  # no Anki call: respx would refuse it
+    assert p.decide_duplicate(job.id, add_anyway=False) is None  # second tap
+
+
+@respx.mock
+async def test_cancel_removes_media(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p)
+    anki_mock(existing={7: ("alacena", "cupboard")})
+    await p.check_before_picker(job)
+    assert p.decide_duplicate(job.id, add_anyway=False) is State.CANCELLED
+    assert p.store.get(job.id).state is State.CANCELLED
+    assert not p.media_dir(job.id).exists()
+
+
+@respx.mock
+async def test_duplicate_found_just_before_add(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p, "gato = cat")
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    await p.choose(p.store.get(job.id), 1)
+
+    calls = anki_mock(existing={7: ("el gato", "cat")})
+    with pytest.raises(DuplicateFound) as info:
+        await p.try_add(job.id)
+    assert info.value.matches == [Match("el gato", "cat")]
+    assert "addNote" not in [c["action"] for c in calls]
+    job = p.store.get(job.id)
+    assert job.state is State.CONFIRM_DUPLICATE_READY
+    assert p.media_dir(job.id).exists()  # the chosen picture is kept for "Add anyway"
+    assert await p.try_add(job.id) is None  # the retry loop leaves it alone
+
+    assert p.decide_duplicate(job.id, add_anyway=True) is State.READY
+    calls.clear()
+    assert (await p.try_add(job.id)).state is State.ADDED
+    assert [c["action"] for c in calls] == ["storeMediaFile", "addNote"]
+    assert calls[1]["params"]["note"]["options"] == {"allowDuplicate": True, "duplicateScope": "deck"}
+
+
+@respx.mock
+async def test_anki_refusing_a_duplicate_asks_too(make_pipeline):
+    p = make_pipeline()
+    job = intake(p, "gato = cat")
+    p.store.update(job.id, state=State.READY)
+    anki_mock(add_error="cannot create note because it is a duplicate")
+    with pytest.raises(DuplicateFound) as info:
+        await p.try_add(job.id)
+    assert info.value.matches == []
+    assert p.store.get(job.id).state is State.CONFIRM_DUPLICATE_READY

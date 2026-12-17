@@ -1,7 +1,11 @@
 """Job orchestration and state changes (PLAN.md §4–5). No Telegram code here.
 
 RECEIVED ─enrich─▶ ENRICHED ─(picker sent)─▶ AWAITING_CHOICE ─choose─▶ READY ─try_add─▶ ADDED
-A failed translation ends in FAILED, as does a note that Anki refuses.
+
+A duplicate found in ENRICHED moves the job to CONFIRM_DUPLICATE, and one found
+just before the add moves it from READY to CONFIRM_DUPLICATE_READY. "Add anyway"
+sends it back (ENRICHED or READY, with allow_duplicate set); "Cancel" ends in
+CANCELLED. A failed translation ends in FAILED, as does a note that Anki refuses.
 """
 
 from __future__ import annotations
@@ -9,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -23,6 +29,48 @@ from .store import Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError, translate_entry
 
 log = logging.getLogger(__name__)
+
+MAX_DUPLICATES_SHOWN = 5
+_SEARCH_SPECIALS = re.compile(r'([\\*_":])')
+_TAG = re.compile(r"<[^>]*>")
+
+
+@dataclass(frozen=True)
+class Match:
+    """An existing note, as plain text."""
+
+    word: str
+    translation: str
+
+
+class DuplicateFound(AnkiError):
+    """The note is already in Anki; the job now waits for Add anyway / Cancel.
+
+    ``matches`` is empty when Anki itself refused the note as a duplicate.
+    """
+
+    def __init__(self, matches: list[Match]):
+        super().__init__("the note is already in Anki")
+        self.matches = matches
+
+
+def search_text(text: str) -> str:
+    """Escape Anki search specials so they match themselves."""
+    return _SEARCH_SPECIALS.sub(r"\\\1", text)
+
+
+def duplicate_query(settings: Settings, lookup: str) -> str:
+    """deck:"Spanish" note:"Picture Words" "Word:*alacena*" (PLAN.md §4.4)."""
+    return (
+        f'deck:"{search_text(settings.anki_deck)}" '
+        f'note:"{search_text(settings.anki_note_type)}" '
+        f'"{search_text(settings.field_word)}:*{search_text(lookup)}*"'
+    )
+
+
+def plain_text(field_html: str) -> str:
+    """A field's HTML as one line of text: tags dropped, entities decoded, spaces squeezed."""
+    return " ".join(html.unescape(_TAG.sub(" ", field_html)).split())
 
 
 class Pipeline:
@@ -155,22 +203,109 @@ class Pipeline:
             )
         return self.store.transition(job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen)
 
+    # --- duplicates ---
+
+    async def find_duplicates(self, job: Job, anki: AnkiClient | None = None) -> list[Match]:
+        """Notes in the deck whose Word contains one of the job's lookup forms.
+
+        Raises AnkiUnavailable if Anki is closed.
+        """
+        if anki is None:
+            async with AnkiClient(self.settings.anki_connect_url) as own:
+                return await self.find_duplicates(job, own)
+        ids: set[int] = set()
+        for term in job.entry.terms:
+            ids.update(await anki.find_notes(duplicate_query(self.settings, term.lookup)))
+        if not ids:
+            return []
+        infos = await anki.notes_info(sorted(ids)[:MAX_DUPLICATES_SHOWN])
+        s = self.settings
+        return [
+            Match(
+                word=plain_text(i["fields"].get(s.field_word, {}).get("value", "")),
+                translation=plain_text(i["fields"].get(s.field_translation, {}).get("value", "")),
+            )
+            for i in infos
+        ]
+
+    async def check_before_picker(self, job: Job) -> list[Match]:
+        """Run the duplicate check on an ENRICHED job.
+
+        Returns the matches and moves the job to CONFIRM_DUPLICATE if there are any.
+        Returns [] when there is nothing to ask: no match, "Add anyway" already given,
+        or Anki closed (the check then runs again just before the add).
+        """
+        if job.allow_duplicate:
+            return []
+        try:
+            matches = await self.find_duplicates(job)
+        except AnkiUnavailable:
+            log.info("job %s: Anki closed; duplicate check deferred to the add", job.id)
+            return []
+        except AnkiError as exc:
+            log.warning("job %s: duplicate check failed: %s", job.id, exc)
+            return []
+        if matches and self.store.transition(job.id, State.ENRICHED, State.CONFIRM_DUPLICATE):
+            log.info("job %s: %d possible duplicate(s) in Anki", job.id, len(matches))
+            return matches
+        return []
+
+    def decide_duplicate(self, job_id: int, add_anyway: bool) -> State | None:
+        """Apply the answer to Add anyway / Cancel.
+
+        Returns the new state (ENRICHED, READY or CANCELLED), or None if the job was
+        not waiting for this answer (a second tap).
+        """
+        job = self.store.get(job_id)
+        if job is None:
+            return None
+        back = {State.CONFIRM_DUPLICATE: State.ENRICHED, State.CONFIRM_DUPLICATE_READY: State.READY}
+        if job.state not in back:
+            return None
+        if add_anyway:
+            new = back[job.state]
+            done = self.store.transition(job_id, job.state, new, allow_duplicate=True)
+        else:
+            new = State.CANCELLED
+            done = self.store.transition(job_id, job.state, new)
+        if not done:
+            return None
+        log.info("job %s: duplicate answer %s → %s", job_id, "add" if add_anyway else "cancel", new)
+        if new is State.CANCELLED:
+            self.remove_media(job_id)
+        return new
+
     # --- READY → ADDED ---
 
     async def try_add(self, job_id: int) -> Job | None:
         """Add a READY job to Anki. Returns the ADDED job, or None if it was not READY.
 
-        Raises AnkiUnavailable (the job stays READY) or AnkiError (the job is FAILED).
+        Raises AnkiUnavailable (the job stays READY), DuplicateFound (the job now
+        waits in CONFIRM_DUPLICATE_READY) or AnkiError (the job is FAILED).
         """
         async with self._add_lock:
             job = self.store.get(job_id)
             if job is None or job.state is not State.READY:
                 return None
             try:
-                note_id = await self._add_note(job)
+                async with AnkiClient(self.settings.anki_connect_url) as anki:
+                    # Checked again here: the check at intake is skipped while Anki is
+                    # closed, and a note with the same word may have been added since.
+                    if not job.allow_duplicate:
+                        matches = await self.find_duplicates(job, anki)
+                        if matches:
+                            raise DuplicateFound(matches)
+                    note_id = await self._add_note(job, anki)
             except AnkiUnavailable:
                 raise
+            except DuplicateFound:
+                self._ask_duplicate_after_choice(job.id)
+                raise
             except AnkiError as exc:
+                if "duplicate" in str(exc).lower() and not job.allow_duplicate:
+                    # Anki's own check (same Word in the deck) caught what ours missed.
+                    self._ask_duplicate_after_choice(job.id)
+                    raise DuplicateFound([]) from exc
                 self.store.update(job.id, state=State.FAILED, error=str(exc))
                 raise
             job = self.store.update(job.id, state=State.ADDED, error=None)
@@ -178,24 +313,27 @@ class Pipeline:
         self.remove_media(job.id)
         return job
 
-    async def _add_note(self, job: Job) -> int:
+    def _ask_duplicate_after_choice(self, job_id: int) -> None:
+        self.store.transition(job_id, State.READY, State.CONFIRM_DUPLICATE_READY)
+        log.info("job %s: found in Anki just before the add; asking", job_id)
+
+    async def _add_note(self, job: Job, anki: AnkiClient) -> int:
         s = self.settings
-        async with AnkiClient(s.anki_connect_url) as anki:
-            folder = self.media_dir(job.id)
-            sound_files = [
-                await anki.store_media_file(name, (folder / name).read_bytes())
-                for name in job.audio_files
-            ]
-            picture_file = None
-            if job.chosen_image:
-                data = (folder / job.chosen_image).read_bytes()
-                picture_file = await anki.store_media_file(job.chosen_image, data)
-            return await anki.add_note(
-                s.anki_deck,
-                s.anki_note_type,
-                note_fields(s, job, picture_file, sound_files),
-                allow_duplicate=job.allow_duplicate,
-            )
+        folder = self.media_dir(job.id)
+        sound_files = [
+            await anki.store_media_file(name, (folder / name).read_bytes())
+            for name in job.audio_files
+        ]
+        picture_file = None
+        if job.chosen_image:
+            data = (folder / job.chosen_image).read_bytes()
+            picture_file = await anki.store_media_file(job.chosen_image, data)
+        return await anki.add_note(
+            s.anki_deck,
+            s.anki_note_type,
+            note_fields(s, job, picture_file, sound_files),
+            allow_duplicate=job.allow_duplicate,
+        )
 
     def remove_media(self, job_id: int) -> None:
         shutil.rmtree(self.media_dir(job_id), ignore_errors=True)

@@ -127,3 +127,17 @@ async def test_other_errors_keep_their_traceback(caplog):
         await on_error(None, SimpleNamespace(error=BadRequest("Can't parse entities")))
     (record,) = caplog.records
     assert record.levelno == logging.ERROR and record.exc_info is not None
+
+
+def test_duplicate_question_escapes_html():
+    from anki_bot.bot import duplicate_keyboard, format_duplicates
+    from anki_bot.pipeline import Match
+
+    text = format_duplicates("el <gato>", [Match("el gato", "cat & co"), Match("gatos", "")])
+    assert text == (
+        "⚠️ Already in Anki:\n• <b>el gato</b> — cat &amp; co\n• <b>gatos</b>\n\n"
+        "Add <b>el &lt;gato&gt;</b> anyway?"
+    )
+    assert "Anki already has a note" in format_duplicates("gato", [])
+    buttons = duplicate_keyboard(123456789).inline_keyboard[0]
+    assert [b.callback_data for b in buttons] == ["dup_yes:123456789", "dup_no:123456789"]

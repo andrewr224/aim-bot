@@ -22,14 +22,23 @@ from .parser import Entry, parse_entry
 class State(StrEnum):
     RECEIVED = "RECEIVED"  # parsed, nothing fetched yet
     ENRICHED = "ENRICHED"  # translated, pictures on disk, picker not sent yet
+    CONFIRM_DUPLICATE = "CONFIRM_DUPLICATE"  # already in Anki; asked before the picker
     AWAITING_CHOICE = "AWAITING_CHOICE"  # picker sent, waiting for a tap
     READY = "READY"  # choice made, waiting for Anki
+    CONFIRM_DUPLICATE_READY = "CONFIRM_DUPLICATE_READY"  # choice made, then found in Anki; asked
     ADDED = "ADDED"
     CANCELLED = "CANCELLED"
     FAILED = "FAILED"
 
 
-UNFINISHED = (State.RECEIVED, State.ENRICHED, State.AWAITING_CHOICE, State.READY)
+UNFINISHED = (
+    State.RECEIVED,
+    State.ENRICHED,
+    State.CONFIRM_DUPLICATE,
+    State.AWAITING_CHOICE,
+    State.READY,
+    State.CONFIRM_DUPLICATE_READY,
+)
 
 # Job attributes stored as JSON text in a column named <attribute>_json.
 JSON_FIELDS = ("terms", "audio_files", "image_candidates", "warnings")
