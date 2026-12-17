@@ -217,3 +217,95 @@ def test_summary(tmp_path):
         "⚠️ Pictures: Pexafy quota for this month is used up"
     )
     store.close()
+
+
+@pytest.fixture
+def forvo_pipeline(tmp_path, monkeypatch):
+    """A pipeline with a Forvo key; 'despensa' has no recording, 'roto' fails."""
+    from anki_bot import forvo
+
+    settings = Settings.from_env(
+        {"DATA_DIR": str(tmp_path), "ANKI_CONNECT_URL": ANKI, "FORVO_API_KEY": "k"}
+    )
+    asked = []
+
+    async def fake_find(client, key, word, country):
+        asked.append((word, country))
+        if word == "roto":
+            raise forvo.ForvoError("Forvo daily request limit reached")
+        if word == "despensa":
+            return None
+        return forvo.Recording(f"https://audio.test/{word}.mp3", "Argentina", "ar", 1, 1)
+
+    async def fake_download(client, recording):
+        return b"ID3" + recording.mp3_url.encode()
+
+    async def fake_images(client, query, *, pexafy_key, pixabay_key):
+        return SearchResult(candidates=[], problems=[])
+
+    monkeypatch.setattr(forvo, "find_recording", fake_find)
+    monkeypatch.setattr(forvo, "download", fake_download)
+    monkeypatch.setattr(pipeline_mod, "find_candidates", fake_images)
+    store = JobStore(settings.db_path)
+    p = Pipeline(settings, store, FakeTranslator(), http=None)
+    p.asked = asked
+    yield p
+    store.close()
+
+
+async def test_enrich_fetches_one_recording_per_term(forvo_pipeline):
+    p = forvo_pipeline
+    job = await p.enrich(intake(p, "la alacena, la despensa"))
+    assert sorted(p.asked) == [("alacena", "Argentina"), ("despensa", "Argentina")]
+    assert job.audio_files == [f"forvo_alacena_{job.id}.mp3"]
+    assert (p.media_dir(job.id) / job.audio_files[0]).read_bytes().startswith(b"ID3")
+    assert job.warnings == ["Audio: Forvo has no recording of “despensa”"]
+
+
+async def test_whole_phrase_is_one_lookup(forvo_pipeline):
+    p = forvo_pipeline
+    job = await p.enrich(intake(p, "echar de menos"))
+    assert p.asked == [("echar de menos", "Argentina")]
+    assert job.audio_files == [f"forvo_echar-de-menos_{job.id}.mp3"]
+
+
+async def test_forvo_failure_keeps_the_job_going(forvo_pipeline):
+    p = forvo_pipeline
+    job = await p.enrich(intake(p, "roto = broken"))
+    assert job.state is State.ENRICHED
+    assert job.audio_files == []
+    assert job.warnings == ["Audio: Forvo daily request limit reached"]
+
+
+async def test_warns_when_daily_count_passes_450(forvo_pipeline):
+    p = forvo_pipeline
+    for _ in range(449):
+        p.store.count_forvo_request()
+    job = await p.enrich(intake(p, "la alacena, la mesa"))
+    assert job.warnings == ["Forvo: 451 of 500 requests used today"]
+
+
+async def test_no_key_means_no_requests(make_pipeline):
+    p = make_pipeline()
+    job = await p.enrich(intake(p))
+    assert job.audio_files == []
+    assert p.store.count_forvo_request() == 1  # nothing counted before
+
+
+@respx.mock
+async def test_add_uploads_audio_and_fills_pronunciation(forvo_pipeline):
+    p = forvo_pipeline
+    job = await p.enrich(intake(p, "la alacena, la mesa = cupboard, table"))
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    await p.choose(p.store.get(job.id), None)
+
+    calls = anki_mock()
+    await p.try_add(job.id)
+    assert [c["action"] for c in calls] == ["storeMediaFile", "storeMediaFile", "addNote"]
+    assert [c["params"]["filename"] for c in calls[:2]] == [
+        f"forvo_alacena_{job.id}.mp3",
+        f"forvo_mesa_{job.id}.mp3",
+    ]
+    assert base64.b64decode(calls[0]["params"]["data"]).startswith(b"ID3")
+    fields = calls[2]["params"]["note"]["fields"]
+    assert fields["Pronunciation"] == f"[sound:forvo_alacena_{job.id}.mp3] [sound:forvo_mesa_{job.id}.mp3]"

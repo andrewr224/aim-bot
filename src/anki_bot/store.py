@@ -11,7 +11,7 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -55,7 +55,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at            TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state);
-PRAGMA user_version = 1;
+CREATE TABLE IF NOT EXISTS forvo_usage (
+    day      TEXT PRIMARY KEY,  -- Forvo's day, which starts at 22:00 UTC
+    requests INTEGER NOT NULL
+);
+PRAGMA user_version = 2;
 """
 
 
@@ -95,6 +99,12 @@ class Job:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def forvo_day(now: datetime | None = None) -> str:
+    """Forvo's daily count resets at 22:00 UTC, so its day is the UTC date two hours ahead."""
+    now = now or datetime.now(UTC)
+    return (now.astimezone(UTC) + timedelta(hours=2)).date().isoformat()
 
 
 def _columns(fields: dict[str, Any]) -> dict[str, Any]:
@@ -149,6 +159,15 @@ class JobStore:
             states,
         ).fetchall()
         return [Job.from_row(r) for r in rows]
+
+    def count_forvo_request(self, now: datetime | None = None) -> int:
+        """Record one Forvo API request; returns the number made so far in Forvo's day."""
+        row = self._db.execute(
+            "INSERT INTO forvo_usage (day, requests) VALUES (?, 1)"
+            " ON CONFLICT(day) DO UPDATE SET requests = requests + 1 RETURNING requests",
+            (forvo_day(now),),
+        ).fetchone()
+        return row[0]
 
     def update(self, job_id: int, **fields: Any) -> Job:
         self._set(job_id, fields)

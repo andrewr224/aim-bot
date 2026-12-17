@@ -1,9 +1,10 @@
 import sqlite3
+from datetime import UTC, datetime
 
 import pytest
 
 from anki_bot.parser import parse_entry
-from anki_bot.store import JobStore, State
+from anki_bot.store import JobStore, State, forvo_day
 
 
 @pytest.fixture
@@ -68,4 +69,16 @@ def test_survives_reopen(tmp_path):
     assert s.get(job_id).state is State.AWAITING_CHOICE
     assert new_job(s).id == job_id + 1
     s.close()
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (1,)
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (2,)
+
+
+def test_forvo_day_starts_at_22_utc():
+    assert forvo_day(datetime(2026, 12, 17, 21, 59, tzinfo=UTC)) == "2026-12-17"
+    assert forvo_day(datetime(2026, 12, 17, 22, 0, tzinfo=UTC)) == "2026-12-18"
+
+
+def test_forvo_requests_are_counted_per_day(store):
+    before = datetime(2026, 12, 17, 21, 0, tzinfo=UTC)
+    after = datetime(2026, 12, 17, 22, 30, tzinfo=UTC)
+    assert [store.count_forvo_request(before) for _ in range(3)] == [1, 2, 3]
+    assert store.count_forvo_request(after) == 1
