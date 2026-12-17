@@ -1,0 +1,21 @@
+# Podman Quadlet unit: copy to ~/.config/containers/systemd/ (see README.md).
+[Unit]
+Description=Spanish Anki Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/anki-bot:latest
+Network=host
+Volume=anki-bot-data:/data
+# Change this path if the project lives somewhere else.
+EnvironmentFile=%h/anki-telegram-bot/.env
+# The volume, whatever .env says (Environment= wins over EnvironmentFile=).
+Environment=DATA_DIR=/data
+
+[Service]
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

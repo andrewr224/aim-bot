@@ -444,3 +444,44 @@ async def test_anki_refusing_a_duplicate_asks_too(make_pipeline):
         await p.try_add(job.id)
     assert info.value.matches == []
     assert p.store.get(job.id).state is State.CONFIRM_DUPLICATE_READY
+
+
+# --- m9: /cancel ---
+
+
+async def test_cancel_waiting_job_removes_media(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p)
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    cancelled, job = await p.cancel(job.id)
+    assert cancelled and job.state is State.CANCELLED
+    assert not p.media_dir(job.id).exists()
+    assert not await p.choose(job, 1)  # an old keyboard tap does nothing now
+
+
+async def test_cancel_clears_failed_but_not_added(make_pipeline):
+    p = make_pipeline()
+    failed = intake(p, "uno")
+    p.store.update(failed.id, state=State.FAILED, error="DeepL failed")
+    assert (await p.cancel(failed.id))[0]
+
+    added = intake(p, "dos")
+    p.store.update(added.id, state=State.ADDED)
+    cancelled, job = await p.cancel(added.id)
+    assert not cancelled and job.state is State.ADDED
+    assert await p.cancel(999) == (False, None)
+
+
+async def test_cancel_during_enrich_wins(make_pipeline, monkeypatch):
+    p = make_pipeline()
+    job = intake(p)
+    original = pipeline_mod.find_candidates
+
+    async def cancel_midway(*args, **kwargs):
+        await p.cancel(job.id)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_mod, "find_candidates", cancel_midway)
+    job = await p.enrich(job)
+    assert job.state is State.CANCELLED
+    assert not p.media_dir(job.id).exists()

@@ -12,6 +12,7 @@ from collections.abc import Awaitable
 
 from telegram import (
     Bot,
+    BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
@@ -36,12 +37,31 @@ from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_setup
 from .config import Settings
 from .parser import HELP_TEXT, Entry, ParseError, parse_entry
 from .pipeline import DuplicateFound, Match, Pipeline, format_summary
-from .store import Job, JobStore, State
+from .store import UNFINISHED, Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError
 
 log = logging.getLogger(__name__)
 
 RETRY_INTERVAL = 60  # seconds, PLAN §5
+
+COMMANDS = [
+    BotCommand("help", "How to send a word"),
+    BotCommand("queue", "Jobs that are not finished"),
+    BotCommand("retry", "Add the waiting notes now"),
+    BotCommand("cancel", "Cancel a job: /cancel <id>"),
+]
+
+STATE_LABELS = {
+    State.RECEIVED: "fetching",
+    State.ENRICHED: "fetched, picker not sent",
+    State.CONFIRM_DUPLICATE: "waiting for Add anyway / Cancel",
+    State.AWAITING_CHOICE: "waiting for a picture",
+    State.READY: "waiting for Anki",
+    State.CONFIRM_DUPLICATE_READY: "waiting for Add anyway / Cancel",
+    State.ADDED: "added",
+    State.CANCELLED: "cancelled",
+    State.FAILED: "failed",
+}
 
 
 def format_entry(entry: Entry, translation: str, source: str) -> str:
@@ -118,15 +138,27 @@ async def guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         raise ApplicationHandlerStop
 
 
+HELP_COMMANDS = "\n\nCommands:\n" + "\n".join(f"/{c.command} — {c.description}" for c in COMMANDS[1:])
+
+
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(HELP_TEXT)
+    await update.effective_message.reply_text(HELP_TEXT + HELP_COMMANDS)
 
 
 # --- intake: RECEIVED → ENRICHED → AWAITING_CHOICE ---
 
 
+async def cmd_unknown(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.effective_message.reply_text("Unknown command.\n\n" + HELP_TEXT + HELP_COMMANDS)
+
+
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
+    # PLAN §3: anything starting with "/" is a command. Telegram does not mark a lone
+    # "/" (or "/ gato") as one, so it would otherwise become a word.
+    if message.text.lstrip().startswith("/"):
+        await cmd_unknown(update, context)
+        return
     try:
         entry = parse_entry(message.text)
     except ParseError as exc:
@@ -152,6 +184,8 @@ async def process(bot: Bot, pipeline: Pipeline, job: Job) -> None:
                 f"⚠️ {exc}\nResend it with the English, for example: {job.word} = …",
                 reply_parameters=reply_to(job),
             )
+            return
+        if job.state is not State.ENRICHED:  # cancelled while fetching
             return
     matches = await pipeline.check_before_picker(job)
     if matches:
@@ -274,8 +308,11 @@ async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: 
     return True
 
 
-async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Every 60 s: add the READY jobs, stopping at the first sign that Anki is closed."""
+async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> tuple[int, bool]:
+    """Every 60 s, and on /retry: add the READY jobs, stopping once Anki proves closed.
+
+    Returns (jobs tried, whether Anki was reachable).
+    """
     pipeline: Pipeline = context.bot_data["pipeline"]
     ready = pipeline.store.list([State.READY])
     for job in ready:
@@ -283,9 +320,61 @@ async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> None:
             if not context.bot_data.get("anki_down"):
                 log.warning("Anki is not reachable; %d note(s) waiting", len(ready))
             context.bot_data["anki_down"] = True
-            return
+            return len(ready), False
     if ready and context.bot_data.pop("anki_down", False):
         log.info("Anki is back; queued notes added")
+    return len(ready), True
+
+
+# --- commands (PLAN.md §8) ---
+
+
+def format_queue(jobs: list[Job]) -> str:
+    if not jobs:
+        return "Nothing in the queue."
+    lines = ["<b>Queue</b>"]
+    for job in jobs:
+        line = f"#{job.id} {html.escape(job.word)} — {STATE_LABELS[job.state]}"
+        if job.state is State.FAILED and job.error:
+            line += f": {html.escape(job.error)}"
+        lines.append(line)
+    lines.append("\n/cancel &lt;id&gt; removes one.")
+    return "\n".join(lines)
+
+
+async def cmd_queue(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    jobs = pipeline.store.list([*UNFINISHED, State.FAILED])
+    await update.effective_message.reply_text(format_queue(jobs), parse_mode="HTML")
+
+
+async def cmd_retry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    tried, reachable = await retry_ready(context)
+    if tried == 0:
+        text = "No notes are waiting for Anki."
+    elif reachable:
+        text = f"Tried {tried} waiting note(s); see the replies above."
+    else:
+        text = f"⏳ Anki isn't open. {tried} note(s) still waiting."
+    await update.effective_message.reply_text(text)
+
+
+async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    args = context.args or []
+    if len(args) != 1 or not args[0].lstrip("#").isdigit():
+        await message.reply_text("Usage: /cancel <id>. /queue shows the ids.")
+        return
+    job_id = int(args[0].lstrip("#"))
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    cancelled, job = await pipeline.cancel(job_id)
+    if job is None:
+        text = f"There is no job #{job_id}."
+    elif cancelled:
+        text = f"🚫 Cancelled #{job_id}: {job.word}"
+    else:
+        text = f"Job #{job_id} ({job.word}) is already {STATE_LABELS[job.state]}."
+    await message.reply_text(text)
 
 
 # --- startup and shutdown ---
@@ -314,6 +403,7 @@ async def resume(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def post_init(app: Application) -> None:
     settings: Settings = app.bot_data["settings"]
     me = await app.bot.get_me()
+    await app.bot.set_my_commands(COMMANDS)
     log.info("bot @%s started; answering user %s only", me.username, settings.allowed_user_id)
     if not (settings.pexafy_api_key or settings.pixabay_api_key):
         log.warning("PEXAFY_API_KEY and PIXABAY_API_KEY are both unset; notes get no pictures")
@@ -362,6 +452,10 @@ def build_application(settings: Settings) -> Application:
 
     app.add_handler(TypeHandler(Update, guard), group=-1)
     app.add_handler(CommandHandler(["start", "help"], cmd_help))
+    app.add_handler(CommandHandler("queue", cmd_queue))
+    app.add_handler(CommandHandler("retry", cmd_retry))
+    app.add_handler(CommandHandler("cancel", cmd_cancel))
+    app.add_handler(MessageHandler(filters.COMMAND, cmd_unknown))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
     app.add_handler(CallbackQueryHandler(on_duplicate, pattern=r"^dup_(yes|no):\d+$"))

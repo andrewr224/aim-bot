@@ -1,0 +1,15 @@
+# Docker alternative to the Podman Quadlet in deploy/anki-bot.container.
+services:
+  anki-bot:
+    build: .
+    image: anki-bot:latest
+    network_mode: host  # reaches AnkiConnect on the host's 127.0.0.1:8765; opens no ports
+    env_file: .env
+    environment:
+      DATA_DIR: /data  # the volume, whatever .env says
+    volumes:
+      - anki-bot-data:/data
+    restart: unless-stopped
+
+volumes:
+  anki-bot-data:

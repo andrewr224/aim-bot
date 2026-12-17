@@ -141,3 +141,59 @@ def test_duplicate_question_escapes_html():
     assert "Anki already has a note" in format_duplicates("gato", [])
     buttons = duplicate_keyboard(123456789).inline_keyboard[0]
     assert [b.callback_data for b in buttons] == ["dup_yes:123456789", "dup_no:123456789"]
+
+
+def test_queue_lists_states_and_errors(tmp_path):
+    from anki_bot.bot import format_queue
+    from anki_bot.store import JobStore, State
+
+    store = JobStore(tmp_path / "x.db")
+    a = store.create(1, 2, "el <gato>", parse_entry("el <gato>"))
+    store.update(a.id, state=State.READY)
+    b = store.create(1, 3, "perro", parse_entry("perro"))
+    store.update(b.id, state=State.FAILED, error="DeepL failed")
+    text = format_queue(store.list([State.READY, State.FAILED]))
+    assert text == (
+        "<b>Queue</b>\n"
+        f"#{a.id} el &lt;gato&gt; — waiting for Anki\n"
+        f"#{b.id} perro — failed: DeepL failed\n"
+        "\n/cancel &lt;id&gt; removes one."
+    )
+    assert format_queue([]) == "Nothing in the queue."
+    store.close()
+
+
+@pytest.mark.parametrize("args", [[], ["x"], ["1", "2"]])
+async def test_cancel_usage(args):
+    from anki_bot.bot import cmd_cancel
+
+    sent = []
+
+    async def reply_text(text, **kwargs):
+        sent.append(text)
+
+    update = SimpleNamespace(effective_message=SimpleNamespace(reply_text=reply_text))
+    await cmd_cancel(update, SimpleNamespace(args=args, bot_data={}))
+    assert sent == ["Usage: /cancel <id>. /queue shows the ids."]
+
+
+def test_every_state_has_a_label():
+    from anki_bot.bot import STATE_LABELS
+    from anki_bot.store import State
+
+    assert set(STATE_LABELS) == set(State)
+
+
+@pytest.mark.parametrize("text", ["/", " / gato", "/foo"])
+async def test_slash_text_is_never_a_word(text):
+    from anki_bot.bot import on_text
+
+    sent = []
+
+    async def reply_text(reply, **kwargs):
+        sent.append(reply)
+
+    message = SimpleNamespace(text=text, reply_text=reply_text)
+    # No pipeline in bot_data: reaching the job store would raise KeyError.
+    await on_text(SimpleNamespace(effective_message=message), SimpleNamespace(bot_data={}))
+    assert len(sent) == 1 and sent[0].startswith("Unknown command.")

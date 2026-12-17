@@ -25,7 +25,7 @@ from .anki import AnkiClient, AnkiError, AnkiUnavailable
 from .config import Settings
 from .images import compress, find_candidates, image_query
 from .parser import slugify
-from .store import Job, JobStore, State
+from .store import UNFINISHED, Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError, translate_entry
 
 log = logging.getLogger(__name__)
@@ -98,8 +98,6 @@ class Pipeline:
 
         Forvo needs no translation, so it runs alongside translation and the image search.
         """
-        folder = self.media_dir(job.id)
-        folder.mkdir(parents=True, exist_ok=True)
         audio_task = asyncio.create_task(self.fetch_audio(job))
         try:
             translation, source = await translate_entry(job.entry, self.translator)
@@ -117,19 +115,23 @@ class Pipeline:
         candidates = []
         for i, c in enumerate(result.candidates, start=1):
             name = f"cand_{i}"
-            (folder / name).write_bytes(c.data)
+            self._save(job.id, name, c.data)
             candidates.append({"file": name, "source": c.source, "url": c.url})
 
         audio_files, audio_warnings = await audio_task
-        return self.store.update(
+        moved = self.store.transition(
             job.id,
+            State.RECEIVED,
+            State.ENRICHED,
             translation=translation,
             translation_source=source,
             audio_files=audio_files,
             image_candidates=candidates,
             warnings=audio_warnings + [f"Pictures: {p}" for p in result.problems],
-            state=State.ENRICHED,
         )
+        if not moved:  # cancelled with /cancel while fetching
+            self.remove_media(job.id)
+        return self.store.get(job.id)
 
     async def fetch_audio(self, job: Job) -> tuple[list[str], list[str]]:
         """One Forvo mp3 per term, saved in the job's media folder.
@@ -167,12 +169,18 @@ class Pipeline:
             log.warning("job %s: Forvo for %r: %s", job.id, word, exc)
             return None, f"Audio: {exc}", used
         name = f"forvo_{slugify(word)}_{job.id}.mp3"
-        (self.media_dir(job.id) / name).write_bytes(data)
+        self._save(job.id, name, data)
         log.info(
             "job %s: Forvo %r by %s (%s, rate %d), %d bytes",
             job.id, word, recording.username, recording.country, recording.rate, len(data),
         )
         return name, None, used
+
+    def _save(self, job_id: int, name: str, data: bytes) -> None:
+        """Write a media file, creating the folder (a /cancel may have just removed it)."""
+        folder = self.media_dir(job_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
 
     def candidate_data(self, job: Job) -> list[bytes]:
         folder = self.media_dir(job.id)
@@ -334,6 +342,25 @@ class Pipeline:
             note_fields(s, job, picture_file, sound_files),
             allow_duplicate=job.allow_duplicate,
         )
+
+    # --- /cancel ---
+
+    async def cancel(self, job_id: int) -> tuple[bool, Job | None]:
+        """Cancel a job that is not ADDED or CANCELLED yet (FAILED ones too, to clear them).
+
+        Returns (cancelled?, the job as it is now). Holds the add lock so a note
+        being added right now is either finished first or not added at all.
+        """
+        async with self._add_lock:
+            job = self.store.get(job_id)
+            if job is None:
+                return False, None
+            cancellable = [*UNFINISHED, State.FAILED]
+            if not self.store.transition(job_id, cancellable, State.CANCELLED):
+                return False, job
+        log.info("job %s: cancelled from %s", job_id, job.state)
+        self.remove_media(job_id)
+        return True, self.store.get(job_id)
 
     def remove_media(self, job_id: int) -> None:
         shutil.rmtree(self.media_dir(job_id), ignore_errors=True)
