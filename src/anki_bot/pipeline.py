@@ -14,6 +14,7 @@ import asyncio
 import html
 import logging
 import re
+import secrets
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,10 @@ class Match:
     translation: str
 
 
+class AddFailed(AnkiError):
+    """Something other than Anki went wrong while adding; the job is FAILED."""
+
+
 class DuplicateFound(AnkiError):
     """The note is already in Anki; the job now waits for Add anyway / Cancel.
 
@@ -52,6 +57,18 @@ class DuplicateFound(AnkiError):
     def __init__(self, matches: list[Match]):
         super().__init__("the note is already in Anki")
         self.matches = matches
+
+
+def media_name(prefix: str, word: str, job_id: int, ext: str) -> str:
+    """pic_gato_4_3f9a1c2e.jpg: the random part keeps names unique across databases,
+    so a new note never replaces another note's file in Anki's media folder."""
+    return f"{prefix}_{slugify(word)}_{job_id}_{secrets.token_hex(4)}.{ext}"
+
+
+def job_tag(job: Job) -> str:
+    """A tag only this job's note carries, to recognise it if an add timed out."""
+    stamp = "".join(ch for ch in job.created_at if ch.isdigit())[:14]
+    return f"telegram-bot-job-{job.id}-{stamp}"
 
 
 def search_text(text: str) -> str:
@@ -87,6 +104,8 @@ class Pipeline:
         self.http = http
         # One add at a time: a tap and the retry loop must not add the same job twice.
         self._add_lock = asyncio.Lock()
+        # Jobs being taken to the picker right now, so the retry loop leaves them alone.
+        self.busy: set[int] = set()
 
     def media_dir(self, job_id: int) -> Path:
         return self.settings.media_dir / str(job_id)
@@ -94,31 +113,33 @@ class Pipeline:
     # --- RECEIVED → ENRICHED ---
 
     async def enrich(self, job: Job) -> Job:
-        """Translate, fetch audio and pictures. Raises TranslationError after marking the job FAILED.
+        """Translate, fetch audio and pictures.
 
+        Any error marks the job FAILED and is raised again: TranslationError when
+        DeepL fails, anything else for an unexpected problem.
         Forvo needs no translation, so it runs alongside translation and the image search.
         """
         audio_task = asyncio.create_task(self.fetch_audio(job))
         try:
             translation, source = await translate_entry(job.entry, self.translator)
-        except TranslationError as exc:
-            audio_task.cancel()
-            self.store.update(job.id, state=State.FAILED, error=str(exc))
+            result = await find_candidates(
+                self.http,
+                image_query(translation, job.entry.terms[0].lookup),
+                pexafy_key=self.settings.pexafy_api_key,
+                pixabay_key=self.settings.pixabay_api_key,
+            )
+            candidates = []
+            for i, c in enumerate(result.candidates, start=1):
+                name = f"cand_{i}"
+                self._save(job.id, name, c.data)
+                candidates.append({"file": name, "source": c.source, "url": c.url})
+            audio_files, audio_warnings = await audio_task
+        except Exception as exc:
+            error = str(exc) if isinstance(exc, TranslationError) else describe(exc)
+            self.store.transition(job.id, State.RECEIVED, State.FAILED, error=error)
             raise
-
-        result = await find_candidates(
-            self.http,
-            image_query(translation, job.entry.terms[0].lookup),
-            pexafy_key=self.settings.pexafy_api_key,
-            pixabay_key=self.settings.pixabay_api_key,
-        )
-        candidates = []
-        for i, c in enumerate(result.candidates, start=1):
-            name = f"cand_{i}"
-            self._save(job.id, name, c.data)
-            candidates.append({"file": name, "source": c.source, "url": c.url})
-
-        audio_files, audio_warnings = await audio_task
+        finally:
+            audio_task.cancel()  # no-op when it finished
         moved = self.store.transition(
             job.id,
             State.RECEIVED,
@@ -168,7 +189,10 @@ class Pipeline:
         except forvo.ForvoError as exc:
             log.warning("job %s: Forvo for %r: %s", job.id, word, exc)
             return None, f"Audio: {exc}", used
-        name = f"forvo_{slugify(word)}_{job.id}.mp3"
+        except Exception as exc:  # never let audio sink the job
+            log.warning("job %s: Forvo for %r: %s", job.id, word, describe(exc))
+            return None, "Audio: Forvo failed unexpectedly", used
+        name = media_name("forvo", word, job.id, "mp3")
         self._save(job.id, name, data)
         log.info(
             "job %s: Forvo %r by %s (%s, rate %d), %d bytes",
@@ -196,20 +220,29 @@ class Pipeline:
         if job.state is not State.AWAITING_CHOICE:
             return False
         chosen = None
+        warnings = list(job.warnings)
         if number is not None:
             candidate = job.image_candidates[number - 1]
-            folder = self.media_dir(job.id)
-            data = (folder / candidate["file"]).read_bytes()
-            picture = await asyncio.to_thread(
-                compress, data, self.settings.image_max_side, self.settings.image_keep_max_kb
-            )
-            chosen = f"pic_{slugify(job.entry.terms[0].lookup)}_{job.id}.jpg"
-            (folder / chosen).write_bytes(picture)
-            log.info(
-                "job %s: picture %s from %s, %d → %d bytes",
-                job.id, number, candidate["source"], len(data), len(picture),
-            )
-        return self.store.transition(job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen)
+            try:
+                data = (self.media_dir(job.id) / candidate["file"]).read_bytes()
+                picture = await asyncio.to_thread(
+                    compress, data, self.settings.image_max_side, self.settings.image_keep_max_kb
+                )
+                chosen = media_name("pic", job.entry.terms[0].lookup, job.id, "jpg")
+                self._save(job.id, chosen, picture)
+            except Exception as exc:
+                # Add the note without a picture rather than leave the tap doing nothing.
+                log.warning("job %s: picture %s unusable: %s", job.id, number, describe(exc))
+                chosen = None
+                warnings.append(f"Pictures: picture {number} could not be used, so none was added")
+            else:
+                log.info(
+                    "job %s: picture %s from %s, %d → %d bytes",
+                    job.id, number, candidate["source"], len(data), len(picture),
+                )
+        return self.store.transition(
+            job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen, warnings=warnings
+        )
 
     # --- duplicates ---
 
@@ -289,21 +322,31 @@ class Pipeline:
         """Add a READY job to Anki. Returns the ADDED job, or None if it was not READY.
 
         Raises AnkiUnavailable (the job stays READY), DuplicateFound (the job now
-        waits in CONFIRM_DUPLICATE_READY) or AnkiError (the job is FAILED).
+        waits in CONFIRM_DUPLICATE_READY) or AnkiError (the job is FAILED; AddFailed
+        for a problem outside Anki, such as a missing media file).
         """
         async with self._add_lock:
             job = self.store.get(job_id)
             if job is None or job.state is not State.READY:
                 return None
+            tag = job_tag(job)
             try:
                 async with AnkiClient(self.settings.anki_connect_url) as anki:
-                    # Checked again here: the check at intake is skipped while Anki is
-                    # closed, and a note with the same word may have been added since.
-                    if not job.allow_duplicate:
-                        matches = await self.find_duplicates(job, anki)
-                        if matches:
-                            raise DuplicateFound(matches)
-                    note_id = await self._add_note(job, anki)
+                    # An earlier add may have reached Anki even though its reply timed
+                    # out (Anki busy); the job's tag finds that note.
+                    earlier = await anki.find_notes(f"tag:{search_text(tag)}")
+                    if earlier:
+                        note_id = earlier[0]
+                        log.info("job %s: note %s was already added; its reply was lost", job.id, note_id)
+                    else:
+                        # Checked again here: the check at intake is skipped while Anki is
+                        # closed, and a note with the same word may have been added since.
+                        if not job.allow_duplicate:
+                            matches = await self.find_duplicates(job, anki)
+                            if matches:
+                                raise DuplicateFound(matches)
+                        note_id = await self._add_note(job, anki, tag)
+                    await self._drop_tag(anki, note_id, tag)
             except AnkiUnavailable:
                 raise
             except DuplicateFound:
@@ -316,6 +359,11 @@ class Pipeline:
                     raise DuplicateFound([]) from exc
                 self.store.update(job.id, state=State.FAILED, error=str(exc))
                 raise
+            except Exception as exc:
+                error = describe(exc)
+                log.warning("job %s: could not add: %s", job.id, error)
+                self.store.update(job.id, state=State.FAILED, error=error)
+                raise AddFailed(error) from exc
             job = self.store.update(job.id, state=State.ADDED, error=None)
         log.info("job %s: added note %s for %r", job.id, note_id, job.word)
         self.remove_media(job.id)
@@ -325,7 +373,15 @@ class Pipeline:
         self.store.transition(job_id, State.READY, State.CONFIRM_DUPLICATE_READY)
         log.info("job %s: found in Anki just before the add; asking", job_id)
 
-    async def _add_note(self, job: Job, anki: AnkiClient) -> int:
+    @staticmethod
+    async def _drop_tag(anki: AnkiClient, note_id: int, tag: str) -> None:
+        """The job tag is only needed until the add is confirmed. Best effort."""
+        try:
+            await anki.invoke("removeTags", notes=[note_id], tags=tag)
+        except AnkiError as exc:
+            log.info("could not remove tag %s from note %s: %s", tag, note_id, exc)
+
+    async def _add_note(self, job: Job, anki: AnkiClient, tag: str) -> int:
         s = self.settings
         folder = self.media_dir(job.id)
         sound_files = [
@@ -341,6 +397,7 @@ class Pipeline:
             s.anki_note_type,
             note_fields(s, job, picture_file, sound_files),
             allow_duplicate=job.allow_duplicate,
+            tags=["telegram-bot", tag],
         )
 
     # --- /cancel ---
@@ -364,6 +421,12 @@ class Pipeline:
 
     def remove_media(self, job_id: int) -> None:
         shutil.rmtree(self.media_dir(job_id), ignore_errors=True)
+
+
+def describe(exc: BaseException) -> str:
+    """An unexpected error in one line for the user and the log."""
+    text = str(exc)
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
 def note_fields(

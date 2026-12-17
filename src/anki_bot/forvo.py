@@ -86,14 +86,15 @@ async def find_recording(
     url = API_URL.format(key=quote(api_key, safe=""), word=quote(word, safe=""))
     try:
         response = await net.get(client, url)
-        items = response.json()["items"]
+        return pick(response.json()["items"], preferred_country)
     except httpx.HTTPStatusError as exc:
         raise ForvoError(_error_message(exc.response)) from None
     except httpx.TransportError:
         raise ForvoError("Forvo could not be reached") from None
+    except httpx.HTTPError:  # decoding errors, too many redirects, …
+        raise ForvoError("Forvo request failed") from None
     except (ValueError, KeyError, TypeError):
         raise ForvoError("Forvo sent an unexpected reply") from None
-    return pick(items, preferred_country)
 
 
 async def download(client: httpx.AsyncClient, recording: Recording) -> bytes:
@@ -103,6 +104,8 @@ async def download(client: httpx.AsyncClient, recording: Recording) -> bytes:
         raise ForvoError(f"Forvo download failed ({exc.response.status_code})") from None
     except httpx.TransportError:
         raise ForvoError("Forvo download could not be reached") from None
+    except httpx.HTTPError:
+        raise ForvoError("Forvo download failed") from None
     if not response.content:
         raise ForvoError("Forvo sent an empty recording")
     return response.content

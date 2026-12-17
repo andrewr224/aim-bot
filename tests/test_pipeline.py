@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import re
 
 import httpx
 import pytest
@@ -16,7 +17,9 @@ from anki_bot.pipeline import (
     DuplicateFound,
     Match,
     Pipeline,
+    AddFailed,
     duplicate_query,
+    job_tag,
     format_summary,
     note_fields,
 )
@@ -83,10 +86,15 @@ def intake(p, text="la alacena, la despensa"):
     return p.store.create(1, 10, text, parse_entry(text))
 
 
-def anki_mock(add_result=1234, add_error=None, existing=None):
-    """AnkiConnect fake. ``existing`` maps note id → (Word, Translation) for findNotes."""
+def anki_mock(add_result=1234, add_error=None, existing=None, tagged=None):
+    """AnkiConnect fake.
+
+    ``existing`` maps note id → (Word, Translation), found by Word searches.
+    ``tagged`` lists note ids found by a job-tag search (an earlier add that timed out).
+    """
     calls = []
     existing = existing or {}
+    tagged = tagged or []
 
     def handler(request):
         body = json.loads(request.content)
@@ -94,7 +102,9 @@ def anki_mock(add_result=1234, add_error=None, existing=None):
         action = body["action"]
         if action == "addNote" and add_error:
             return httpx.Response(200, json={"result": None, "error": add_error})
-        if action == "findNotes":
+        if action == "findNotes" and body["params"]["query"].startswith("tag:"):
+            result = list(tagged)
+        elif action == "findNotes":
             result = list(existing)
         elif action == "notesInfo":
             result = [
@@ -106,6 +116,8 @@ def anki_mock(add_result=1234, add_error=None, existing=None):
             ]
         elif action == "storeMediaFile":
             result = body["params"]["filename"]
+        elif action == "removeTags":
+            result = None
         else:
             result = add_result
         return httpx.Response(200, json={"result": result, "error": None})
@@ -144,17 +156,23 @@ async def test_pick_then_add(make_pipeline, settings):
     assert await p.choose(p.store.get(job.id), 2)
     job = p.store.get(job.id)
     assert job.state is State.READY
-    assert job.chosen_image == f"pic_alacena_{job.id}.jpg"
+    assert re.fullmatch(rf"pic_alacena_{job.id}_[0-9a-f]{{8}}\.jpg", job.chosen_image)
     assert max(Image.open(p.media_dir(job.id) / job.chosen_image).size) == 480
 
     calls = anki_mock()
     added = await p.try_add(job.id)
     assert added.state is State.ADDED
-    assert [c["action"] for c in calls] == ["findNotes", "findNotes", "storeMediaFile", "addNote"]
-    note = calls[3]["params"]["note"]
+    assert [c["action"] for c in calls] == [
+        "findNotes", "findNotes", "findNotes", "storeMediaFile", "addNote", "removeTags"
+    ]
+    assert calls[0]["params"]["query"] == f"tag:{job_tag(job)}"
+    assert calls[3]["params"]["deleteExisting"] is False
+    note = calls[4]["params"]["note"]
+    assert note["tags"] == ["telegram-bot", job_tag(job)]
+    assert calls[5]["params"] == {"notes": [1234], "tags": job_tag(job)}
     assert note["fields"]["Picture"] == f'<img src="{job.chosen_image}">'
     assert note["fields"]["Translation"] == "alacena-en, despensa-en"
-    assert base64.b64decode(calls[2]["params"]["data"])[:2] == b"\xff\xd8"
+    assert base64.b64decode(calls[3]["params"]["data"])[:2] == b"\xff\xd8"
     assert not p.media_dir(job.id).exists()  # cleaned up after ADDED
 
 
@@ -184,7 +202,9 @@ async def test_anki_closed_keeps_job_ready_until_it_opens(make_pipeline):
     respx.reset()
     calls = anki_mock()
     assert (await p.try_add(job.id)).state is State.ADDED
-    assert [c["action"] for c in calls] == ["findNotes", "findNotes", "addNote"]  # no picture
+    assert [c["action"] for c in calls] == [
+        "findNotes", "findNotes", "findNotes", "addNote", "removeTags"
+    ]  # no picture to store
     assert await p.try_add(job.id) is None  # already added
 
 
@@ -280,7 +300,8 @@ async def test_enrich_fetches_one_recording_per_term(forvo_pipeline):
     p = forvo_pipeline
     job = await p.enrich(intake(p, "la alacena, la despensa"))
     assert sorted(p.asked) == [("alacena", "Argentina"), ("despensa", "Argentina")]
-    assert job.audio_files == [f"forvo_alacena_{job.id}.mp3"]
+    assert len(job.audio_files) == 1
+    assert re.fullmatch(rf"forvo_alacena_{job.id}_[0-9a-f]{{8}}\.mp3", job.audio_files[0])
     assert (p.media_dir(job.id) / job.audio_files[0]).read_bytes().startswith(b"ID3")
     assert job.warnings == ["Audio: Forvo has no recording of “despensa”"]
 
@@ -289,7 +310,8 @@ async def test_whole_phrase_is_one_lookup(forvo_pipeline):
     p = forvo_pipeline
     job = await p.enrich(intake(p, "echar de menos"))
     assert p.asked == [("echar de menos", "Argentina")]
-    assert job.audio_files == [f"forvo_echar-de-menos_{job.id}.mp3"]
+    assert len(job.audio_files) == 1
+    assert job.audio_files[0].startswith(f"forvo_echar-de-menos_{job.id}_")
 
 
 async def test_forvo_failure_keeps_the_job_going(forvo_pipeline):
@@ -325,15 +347,15 @@ async def test_add_uploads_audio_and_fills_pronunciation(forvo_pipeline):
     calls = anki_mock()
     await p.try_add(job.id)
     assert [c["action"] for c in calls] == [
-        "findNotes", "findNotes", "storeMediaFile", "storeMediaFile", "addNote"
+        "findNotes", "findNotes", "findNotes", "storeMediaFile", "storeMediaFile", "addNote",
+        "removeTags",
     ]
-    assert [c["params"]["filename"] for c in calls[2:4]] == [
-        f"forvo_alacena_{job.id}.mp3",
-        f"forvo_mesa_{job.id}.mp3",
-    ]
-    assert base64.b64decode(calls[2]["params"]["data"]).startswith(b"ID3")
-    fields = calls[4]["params"]["note"]["fields"]
-    assert fields["Pronunciation"] == f"[sound:forvo_alacena_{job.id}.mp3] [sound:forvo_mesa_{job.id}.mp3]"
+    names = [c["params"]["filename"] for c in calls[3:5]]
+    assert names == job.audio_files
+    assert names[0].startswith("forvo_alacena_") and names[1].startswith("forvo_mesa_")
+    assert base64.b64decode(calls[3]["params"]["data"]).startswith(b"ID3")
+    fields = calls[5]["params"]["note"]["fields"]
+    assert fields["Pronunciation"] == f"[sound:{names[0]}] [sound:{names[1]}]"
 
 
 # --- m8: duplicate check ---
@@ -430,8 +452,8 @@ async def test_duplicate_found_just_before_add(make_pipeline):
     assert p.decide_duplicate(job.id, add_anyway=True) is State.READY
     calls.clear()
     assert (await p.try_add(job.id)).state is State.ADDED
-    assert [c["action"] for c in calls] == ["storeMediaFile", "addNote"]
-    assert calls[1]["params"]["note"]["options"] == {"allowDuplicate": True, "duplicateScope": "deck"}
+    assert [c["action"] for c in calls] == ["findNotes", "storeMediaFile", "addNote", "removeTags"]
+    assert calls[2]["params"]["note"]["options"] == {"allowDuplicate": True, "duplicateScope": "deck"}
 
 
 @respx.mock
@@ -485,3 +507,83 @@ async def test_cancel_during_enrich_wins(make_pipeline, monkeypatch):
     job = await p.enrich(job)
     assert job.state is State.CANCELLED
     assert not p.media_dir(job.id).exists()
+
+
+# --- review fixes ---
+
+
+@respx.mock
+async def test_add_that_timed_out_is_not_added_twice(make_pipeline):
+    """#1: addNote reached Anki but its reply was lost; the retry finds the note by tag."""
+    p = make_pipeline()
+    job = intake(p, "gato = cat")
+    p.store.update(job.id, state=State.READY)
+    calls = anki_mock(existing={7: ("gato", "cat")}, tagged=[555])
+    added = await p.try_add(job.id)
+    assert added.state is State.ADDED
+    assert [c["action"] for c in calls] == ["findNotes", "removeTags"]  # no duplicate question
+    assert calls[1]["params"] == {"notes": [555], "tags": job_tag(job)}
+
+
+def test_job_tags_differ_across_databases(tmp_path):
+    a, b = JobStore(tmp_path / "a.db"), JobStore(tmp_path / "b.db")
+    ja = a.create(1, 2, "gato", parse_entry("gato"))
+    jb = b.create(1, 2, "gato", parse_entry("gato"))
+    b.update(jb.id, created_at="2026-12-18T09:00:00+00:00")
+    assert ja.id == jb.id
+    assert job_tag(ja) != job_tag(b.get(jb.id))
+    assert re.fullmatch(r"telegram-bot-job-1-\d{14}", job_tag(ja))
+    a.close()
+    b.close()
+
+
+@respx.mock
+async def test_missing_media_fails_only_that_job(make_pipeline):
+    """#2: a broken READY job is marked FAILED instead of blocking the queue."""
+    p = make_pipeline()
+    job = await enriched(p, "gato = cat")
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    await p.choose(p.store.get(job.id), 1)
+    p.remove_media(job.id)
+    anki_mock()
+    with pytest.raises(AddFailed):
+        await p.try_add(job.id)
+    job = p.store.get(job.id)
+    assert job.state is State.FAILED and job.error.startswith("FileNotFoundError")
+
+
+async def test_unexpected_fetch_error_fails_the_job(make_pipeline, monkeypatch):
+    """#3: any error while fetching ends in FAILED, and the audio task is not left running."""
+    p = make_pipeline()
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("decompression bomb")
+
+    monkeypatch.setattr(pipeline_mod, "find_candidates", boom)
+    job = intake(p)
+    with pytest.raises(RuntimeError):
+        await p.enrich(job)
+    job = p.store.get(job.id)
+    assert job.state is State.FAILED and job.error == "RuntimeError: decompression bomb"
+
+
+async def test_media_names_are_unique_per_file(forvo_pipeline):
+    """#4: names never repeat, so Anki never overwrites another note's file."""
+    p = forvo_pipeline
+    first = await p.enrich(intake(p, "gato"))
+    second = await p.enrich(intake(p, "gato"))
+    assert first.audio_files[0] != second.audio_files[0]
+    names = {pipeline_mod.media_name("pic", "gato", 1, "jpg") for _ in range(50)}
+    assert len(names) == 50
+
+
+async def test_unusable_picture_falls_back_to_none(make_pipeline):
+    """#6: a picture that cannot be compressed still lets the tap add the note."""
+    p = make_pipeline()
+    job = await enriched(p, "gato = cat")
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    (p.media_dir(job.id) / "cand_2").write_bytes(b"not an image")
+    assert await p.choose(p.store.get(job.id), 2)
+    job = p.store.get(job.id)
+    assert job.state is State.READY and job.chosen_image is None
+    assert job.warnings[-1] == "Pictures: picture 2 could not be used, so none was added"

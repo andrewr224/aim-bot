@@ -209,3 +209,12 @@ async def test_no_keys_means_no_candidates():
     async with net.new_client() as client:
         result = await find_candidates(client, "cat", pexafy_key=None, pixabay_key=None)
     assert result.candidates == [] and result.problems == []
+
+
+@respx.mock
+async def test_decompression_bomb_is_dropped(monkeypatch):
+    monkeypatch.setattr(images.Image, "MAX_IMAGE_PIXELS", 10)  # anything bigger is a "bomb"
+    respx.get("https://img.test/big.jpg").respond(content=make_image((100, 100)))
+    async with httpx.AsyncClient() as client:
+        result = await images._download(client, images.Candidate("https://img.test/big.jpg", "Pixabay"))
+    assert result is None

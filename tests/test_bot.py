@@ -213,3 +213,169 @@ def test_startup_jobs_run_however_late(tmp_path):
     assert sorted(j.name for j in jobs) == ["resume", "retry_ready"]
     assert all(j.misfire_grace_time is None for j in jobs)
     app.bot_data["pipeline"].store.close()
+
+
+# --- review fixes: Telegram failures ---
+
+
+class FakeBot:
+    """Records sends; ``fail`` maps a method name to the exception it raises."""
+
+    def __init__(self, **fail):
+        self.fail = fail
+        self.sent = []
+
+    async def _call(self, name, *args, **kwargs):
+        error = self.fail.get(name)
+        if error:
+            raise error
+        self.sent.append((name, args[1] if len(args) > 1 else None))
+
+    async def send_media_group(self, *a, **k):
+        await self._call("send_media_group", *a, **k)
+
+    async def send_photo(self, *a, **k):
+        await self._call("send_photo", *a, **k)
+
+    async def send_message(self, *a, **k):
+        await self._call("send_message", *a, **k)
+
+
+@pytest.fixture
+def real_pipeline(tmp_path):
+    from anki_bot.pipeline import Pipeline
+    from anki_bot.store import JobStore
+
+    settings = Settings.from_env({"DATA_DIR": str(tmp_path)})
+    store = JobStore(settings.db_path)
+    p = Pipeline(settings, store, None, http=None)
+
+    async def no_duplicates(job):
+        return []
+
+    p.check_before_picker = no_duplicates
+    yield p
+    store.close()
+
+
+def enriched_job(p, text="gato = cat", pictures=2):
+    from anki_bot.store import State
+
+    job = p.store.create(1, 2, text, parse_entry(text))
+    cands = []
+    for i in range(1, pictures + 1):
+        p._save(job.id, f"cand_{i}", b"jpeg")
+        cands.append({"file": f"cand_{i}", "source": "Pexels", "url": "u"})
+    return p.store.update(
+        job.id, translation="cat", translation_source="you", image_candidates=cands, state=State.ENRICHED
+    )
+
+
+async def test_network_error_on_picker_leaves_job_for_the_retry(real_pipeline):
+    """#5: the job stays ENRICHED, and the retry loop sends the picker again."""
+    from anki_bot.bot import process, retry_ready
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = enriched_job(p)
+    await process(FakeBot(send_media_group=NetworkError("down")), p, job)
+    assert p.store.get(job.id).state is State.ENRICHED
+    assert not p.busy
+
+    bot = FakeBot()
+    await retry_ready(SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    assert [name for name, _ in bot.sent] == ["send_media_group", "send_message"]
+    assert p.store.get(job.id).state is State.AWAITING_CHOICE
+
+
+async def test_refused_pictures_fall_back_to_skip_only(real_pipeline):
+    from anki_bot.bot import process
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = enriched_job(p)
+    bot = FakeBot(send_media_group=BadRequest("IMAGE_PROCESS_FAILED"))
+    await process(bot, p, job)
+    ((name, text),) = bot.sent
+    assert name == "send_message" and "Telegram refused them (IMAGE_PROCESS_FAILED)" in text
+    assert p.store.get(job.id).state is State.AWAITING_CHOICE
+
+
+async def test_refused_picker_fails_the_job(real_pipeline):
+    from anki_bot.bot import process
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = enriched_job(p, pictures=0)
+
+    class RefusesKeyboard(FakeBot):
+        async def send_message(self, chat_id, text, **kwargs):
+            if "reply_markup" in kwargs:
+                raise BadRequest("Can't parse entities")
+            self.sent.append(("send_message", text))
+
+    bot = RefusesKeyboard()
+    await process(bot, p, job)
+    job = p.store.get(job.id)
+    assert job.state is State.FAILED and "Can't parse entities" in job.error
+    assert "Telegram refused the pictures for gato" in bot.sent[0][1]
+
+
+async def test_unsent_duplicate_question_is_asked_again(real_pipeline):
+    from anki_bot.bot import process
+    from anki_bot.pipeline import Match
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = enriched_job(p)
+
+    async def found(job):
+        p.store.transition(job.id, State.ENRICHED, State.CONFIRM_DUPLICATE)
+        return [Match("gato", "cat")]
+
+    p.check_before_picker = found
+    await process(FakeBot(send_message=NetworkError("down")), p, job)
+    assert p.store.get(job.id).state is State.ENRICHED  # the retry loop will ask again
+
+
+async def test_fetch_error_is_reported(real_pipeline):
+    """#3: the user hears about an unexpected fetch error."""
+    from anki_bot.bot import process
+    from anki_bot.store import State
+
+    p = real_pipeline
+    job = p.store.create(1, 2, "gato = cat", parse_entry("gato = cat"))
+
+    async def broken(job):
+        p.store.update(job.id, state=State.FAILED, error="RuntimeError: boom")
+        raise RuntimeError("boom")
+
+    p.enrich = broken
+    bot = FakeBot()
+    await process(bot, p, job)
+    assert bot.sent == [("send_message", "⚠️ Something went wrong fetching gato: RuntimeError: boom\nPlease send it again.")]
+
+
+async def test_broken_job_does_not_block_the_queue(real_pipeline):
+    """#2: the retry loop reports the failed job and goes on to the next one."""
+    from anki_bot.bot import retry_ready
+    from anki_bot.pipeline import AddFailed
+    from anki_bot.store import State
+
+    p = real_pipeline
+    first = p.store.create(1, 2, "uno", parse_entry("uno"))
+    second = p.store.create(1, 3, "dos", parse_entry("dos"))
+    for j in (first, second):
+        p.store.update(j.id, state=State.READY)
+
+    async def try_add(job_id):
+        if job_id == first.id:
+            p.store.update(job_id, state=State.FAILED)
+            raise AddFailed("FileNotFoundError: cand_1")
+        return p.store.update(job_id, state=State.ADDED, translation="two")
+
+    p.try_add = try_add
+    bot = FakeBot()
+    tried, reachable = await retry_ready(SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
+    assert (tried, reachable) == (2, True)
+    assert [text.split(":")[0] for _, text in bot.sent] == ["⚠️ The note was not added", "✅ Added"]

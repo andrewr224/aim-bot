@@ -111,16 +111,6 @@ def format_duplicates(word: str, matches: list[Match]) -> str:
     return "\n".join(lines)
 
 
-async def ask_duplicate(bot: Bot, job: Job, matches: list[Match]) -> None:
-    await bot.send_message(
-        job.chat_id,
-        format_duplicates(job.word, matches),
-        parse_mode="HTML",
-        reply_markup=duplicate_keyboard(job.id),
-        reply_parameters=reply_to(job),
-    )
-
-
 def reply_to(job: Job) -> ReplyParameters:
     return ReplyParameters(job.message_id, allow_sending_without_reply=True)
 
@@ -172,26 +162,70 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await process(context.bot, pipeline, job)
 
 
+async def notify(bot: Bot, job: Job, text: str, **kwargs) -> bool:
+    """Reply to the job's message. A Telegram failure is logged, not raised, so a
+    lost reply never stops the work around it. Returns whether it was sent."""
+    try:
+        await bot.send_message(job.chat_id, text, reply_parameters=reply_to(job), **kwargs)
+    except TelegramError as exc:
+        log.warning("job %s: could not send a reply: %s", job.id, exc)
+        return False
+    return True
+
+
 async def process(bot: Bot, pipeline: Pipeline, job: Job) -> None:
-    """Take a job from RECEIVED or ENRICHED to AWAITING_CHOICE, or to CONFIRM_DUPLICATE."""
+    """Take a job from RECEIVED or ENRICHED to AWAITING_CHOICE, or to CONFIRM_DUPLICATE.
+
+    Safe to call again for the same job (the retry loop does, after a Telegram error):
+    it works from the stored state and skips jobs another call is working on.
+    """
+    if job.id in pipeline.busy:
+        return
+    pipeline.busy.add(job.id)
+    try:
+        await _process(bot, pipeline, job.id)
+    finally:
+        pipeline.busy.discard(job.id)
+
+
+async def _process(bot: Bot, pipeline: Pipeline, job_id: int) -> None:
+    job = pipeline.store.get(job_id)
     if job.state is State.RECEIVED:
         try:
             job = await pipeline.enrich(job)
         except TranslationError as exc:
             log.warning("job %s: translation failed: %s", job.id, exc)
-            await bot.send_message(
-                job.chat_id,
-                f"⚠️ {exc}\nResend it with the English, for example: {job.word} = …",
-                reply_parameters=reply_to(job),
-            )
+            await notify(bot, job, f"⚠️ {exc}\nResend it with the English, for example: {job.word} = …")
             return
-        if job.state is not State.ENRICHED:  # cancelled while fetching
+        except Exception:
+            log.exception("job %s: fetching failed", job.id)
+            job = pipeline.store.get(job.id)
+            await notify(bot, job, f"⚠️ Something went wrong fetching {job.word}: {job.error}\nPlease send it again.")
             return
+    if job.state is not State.ENRICHED:  # cancelled meanwhile, or another call got there first
+        return
+
     matches = await pipeline.check_before_picker(job)
     if matches:
-        await ask_duplicate(bot, job, matches)
+        if not await notify(
+            bot, job, format_duplicates(job.word, matches),
+            parse_mode="HTML", reply_markup=duplicate_keyboard(job.id),
+        ):
+            # Ask again on the next retry rather than wait for an answer to nothing.
+            pipeline.store.transition(job.id, State.CONFIRM_DUPLICATE, State.ENRICHED)
         return
-    await send_picker(bot, pipeline, job)
+
+    try:
+        await send_picker(bot, pipeline, job)
+    except BadRequest as exc:
+        # Telegram will refuse it again, so retrying would only repeat the error.
+        log.warning("job %s: Telegram refused the picker: %s", job.id, exc)
+        pipeline.store.transition(job.id, State.ENRICHED, State.FAILED, error=f"Telegram: {exc}")
+        pipeline.remove_media(job.id)
+        await notify(bot, job, f"⚠️ Telegram refused the pictures for {job.word} ({exc}). Please send it again.")
+    except TelegramError as exc:
+        # A network problem: the job stays ENRICHED and the retry loop sends it again.
+        log.warning("job %s: could not send the picker, will retry: %s", job.id, exc)
 
 
 async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
@@ -202,17 +236,24 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
             zip(job.image_candidates, pipeline.candidate_data(job), strict=True), start=1
         )
     ]
-    if len(photos) > 1:
-        await bot.send_media_group(job.chat_id, photos, reply_parameters=reply_to(job))
-    elif photos:
-        await bot.send_photo(
-            job.chat_id, photos[0].media, caption=photos[0].caption, reply_parameters=reply_to(job)
-        )
+    warnings = list(job.warnings)
+    try:
+        if len(photos) > 1:
+            await bot.send_media_group(job.chat_id, photos, reply_parameters=reply_to(job))
+        elif photos:
+            await bot.send_photo(
+                job.chat_id, photos[0].media, caption=photos[0].caption, reply_parameters=reply_to(job)
+            )
+    except BadRequest as exc:
+        # Telegram would not take the pictures (e.g. one it cannot process): offer Skip only.
+        log.warning("job %s: Telegram refused the pictures: %s", job.id, exc)
+        photos = []
+        warnings.append(f"Pictures: Telegram refused them ({exc})")
 
     text = format_entry(job.entry, job.translation, job.translation_source)
-    for warning in job.warnings:
+    for warning in warnings:
         text += f"\n⚠️ {html.escape(warning)}"
-    text += "\n\nPick a picture:" if photos else "\n\nNo pictures found."
+    text += "\n\nPick a picture:" if photos else "\n\nNo pictures to show."
     await bot.send_message(
         job.chat_id,
         text,
@@ -263,11 +304,9 @@ async def on_duplicate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     job = pipeline.store.get(int(job_id))
     if new_state is State.CANCELLED:
-        await context.bot.send_message(
-            job.chat_id, f"🚫 Cancelled: {job.word}", reply_parameters=reply_to(job)
-        )
+        await notify(context.bot, job, f"🚫 Cancelled: {job.word}")
     elif new_state is State.ENRICHED:
-        await send_picker(context.bot, pipeline, job)
+        await process(context.bot, pipeline, job)  # allow_duplicate is set: straight to the picker
     else:  # READY: the picture was chosen before the duplicate turned up
         await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
 
@@ -285,35 +324,38 @@ async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: 
     try:
         job = await pipeline.try_add(job_id)
     except DuplicateFound as exc:
-        await ask_duplicate(bot, pipeline.store.get(job_id), exc.matches)
+        job = pipeline.store.get(job_id)
+        if not await notify(
+            bot, job, format_duplicates(job.word, exc.matches),
+            parse_mode="HTML", reply_markup=duplicate_keyboard(job.id),
+        ):
+            # Ask again on the next retry rather than wait for an answer to nothing.
+            pipeline.store.transition(job_id, State.CONFIRM_DUPLICATE_READY, State.READY)
         return True
     except AnkiUnavailable:
         if tell_if_closed:
-            job = pipeline.store.get(job_id)
-            await bot.send_message(
-                job.chat_id,
-                "⏳ Anki isn't open. The note will be added as soon as it is.",
-                reply_parameters=reply_to(job),
-            )
+            await notify(bot, pipeline.store.get(job_id), "⏳ Anki isn't open. The note will be added as soon as it is.")
         return False
-    except AnkiError as exc:
-        job = pipeline.store.get(job_id)
-        log.warning("job %s: Anki refused the note: %s", job_id, exc)
-        await bot.send_message(
-            job.chat_id, f"⚠️ Anki refused the note: {exc}", reply_parameters=reply_to(job)
-        )
+    except AnkiError as exc:  # the job is FAILED; AddFailed included
+        log.warning("job %s: not added: %s", job_id, exc)
+        await notify(bot, pipeline.store.get(job_id), f"⚠️ The note was not added: {exc}")
         return True
     if job is not None:
-        await bot.send_message(job.chat_id, format_summary(job), reply_parameters=reply_to(job))
+        await notify(bot, job, format_summary(job))
     return True
 
 
 async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> tuple[int, bool]:
-    """Every 60 s, and on /retry: add the READY jobs, stopping once Anki proves closed.
+    """Every 60 s, and on /retry: resend pickers that Telegram did not take, then add
+    the READY jobs, stopping once Anki proves closed.
 
-    Returns (jobs tried, whether Anki was reachable).
+    Returns (READY jobs tried, whether Anki was reachable).
     """
     pipeline: Pipeline = context.bot_data["pipeline"]
+    for job in pipeline.store.list([State.ENRICHED]):
+        if job.id not in pipeline.busy:
+            log.info("job %s: sending the picker again", job.id)
+            await process(context.bot, pipeline, job)
     ready = pipeline.store.list([State.READY])
     for job in ready:
         if not await add_job(context.bot, pipeline, job.id, tell_if_closed=False):

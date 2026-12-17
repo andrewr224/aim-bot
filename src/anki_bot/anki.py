@@ -87,11 +87,16 @@ class AnkiClient:
         return await self.invoke("notesInfo", notes=note_ids)
 
     async def store_media_file(self, filename: str, data: bytes) -> str:
-        """Store a file in Anki's media folder; returns the name Anki stored it under."""
+        """Store a file in Anki's media folder; returns the name Anki stored it under.
+
+        deleteExisting=False: if the name is taken, Anki picks a new one instead of
+        replacing a file another note uses.
+        """
         return await self.invoke(
             "storeMediaFile",
             filename=filename,
             data=base64.b64encode(data).decode("ascii"),
+            deleteExisting=False,
         )
 
     async def add_note(

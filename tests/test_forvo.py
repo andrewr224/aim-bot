@@ -112,3 +112,11 @@ async def test_download():
         respx.get(rec.mp3_url).respond(404)
         with pytest.raises(ForvoError, match="404"):
             await download(client, rec)
+
+
+@respx.mock
+async def test_malformed_item_is_a_readable_error():
+    respx.get(url_for("gato")).respond(json={"items": [item("x", "Spain", rate="n/a")]})
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ForvoError, match="unexpected reply"):
+            await find_recording(client, KEY, "gato", "Argentina")

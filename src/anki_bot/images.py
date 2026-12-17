@@ -73,6 +73,8 @@ async def search_pexafy(client: httpx.AsyncClient, api_key: str, query: str, n: 
         raise ImageSearchError(f"Pexafy failed ({exc.response.status_code})") from exc
     except httpx.TransportError as exc:
         raise ImageSearchError("Pexafy could not be reached") from exc
+    except httpx.HTTPError as exc:  # decoding errors, too many redirects, …
+        raise ImageSearchError("Pexafy request failed") from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise ImageSearchError("Pexafy sent an unexpected reply") from exc
 
@@ -107,6 +109,8 @@ async def search_pixabay(client: httpx.AsyncClient, api_key: str, query: str, n:
         raise ImageSearchError(f"Pixabay failed ({exc.response.status_code})") from exc
     except httpx.TransportError as exc:
         raise ImageSearchError("Pixabay could not be reached") from exc
+    except httpx.HTTPError as exc:
+        raise ImageSearchError("Pixabay request failed") from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise ImageSearchError("Pixabay sent an unexpected reply") from exc
 
@@ -116,7 +120,8 @@ async def _download(client: httpx.AsyncClient, candidate: Candidate) -> Candidat
         response = await net.get(client, candidate.url)
         with Image.open(io.BytesIO(response.content)) as img:
             img.verify()
-    except (httpx.HTTPError, OSError, SyntaxError) as exc:
+    except (httpx.HTTPError, OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        # DecompressionBombError: a huge image that would eat memory when opened.
         log.warning("dropping picture from %s: %s", candidate.source, exc)
         return None
     return Candidate(url=candidate.url, source=candidate.source, data=response.content)
