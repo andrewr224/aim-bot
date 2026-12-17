@@ -438,9 +438,9 @@ Every speaker starts at 0. Scores are capped at **±36**, so leaving tier ±2 ta
   - `echar de menos`: Other word…
   - Cancel a note after More audio, and check that no scores changed.
 
-## 15. Version 2: several decks (milestones 13–18)
+## 15. Version 2: several decks (milestones 13–17)
 
-Milestones 1–10 are done; milestones 11–12 are §13–14. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`.
+Milestones 1–10 are done; milestones 11–12 are §13–14. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§15.3).
 
 ### 15.1 What the user's Anki looks like today (checked 2026-12-17)
 
@@ -464,44 +464,81 @@ So the decks really do differ: English has no translation and keeps its audio on
     - `translation`: DeepL into `translate_to`, or the user's `= …` text.
     - `audio`: Forvo `[sound:…]`.
     - `picture`: the chosen picture.
-    - `meaning`: a definition. Its source is an open item (§15.7).
+    - `meaning`: a definition. Its source is an open item (§15.8).
     - none: the field is left alone.
 
     A field may hold several roles, joined with a space. For example, English `Back` = `audio` + `picture`.
   - `translate_to`: the target language when a field has the `translation` role (default `en`).
   - `forvo_country`: the preferred speaker country, or none for "best rated".
+  - `thread_id`: the deck's topic in the bot chat (§15.3).
 - A step whose role no field has is skipped entirely. No audio field means no Forvo request, and no picture field means no image search and no picker. In that case the bot asks for a plain **Add** / **Cancel** before adding, because the picture tap is no longer there to serve as approval.
-- **Upgrade path.** If the `decks` table is empty but the old `ANKI_DECK`/`FIELD_*` variables are set, create one deck row from them at startup, so the running bot keeps working until `/setup` is run. If there are no decks at all, answer every word with "Run /setup first".
+- **Upgrade path.** If the `decks` table is empty but the old `ANKI_DECK`/`FIELD_*` variables are set, create one deck row from them at startup, with no topic. Until `/setup` → **Edit** gives it a topic, words sent in the general chat go straight to that deck, so the running bot keeps working. If there are no decks at all, answer every word with "Run /setup first".
 
-### 15.3 `/setup` (Telegram)
+### 15.3 Deck topics
 
-A guided conversation with inline buttons. Every step shows the current choice, so running `/setup` again works as an edit.
+Each managed deck has its own **topic** in the private chat with the bot. Where a word is sent decides its deck. There are no language prefixes and no language detection.
 
-1. **Decks.** The bot lists the Anki decks (`deckNames`) as toggle buttons (✅ = managed), then **Next**.
-2. For each chosen deck:
-   1. **Note type.** Buttons from `modelNames`. The one used by most notes already in the deck is marked "(used in this deck)" and preselected.
-   2. **Language.** Buttons for the supported languages. The bot preselects a guess from the deck name and from detecting the language of a few existing notes.
-   3. **Fields.** For each field of the note type (`modelFieldNames`), toggle buttons for the roles. The bot preselects them from the field names (Word/Front/Expression → word; Translation/Meaning → translation; Pronunciation/Audio/Sound → audio; Picture/Image → picture) and from what existing notes contain (a field that only holds `[sound:…]` → audio). Exactly one field must have `word`.
-   4. **Translate to** (only if a field has `translation`): language buttons.
-   5. **Speaker country** (only if a field has `audio`): the common countries for that language (es: Argentina, Spain, Mexico…; pt: Brazil, Portugal; en: United Kingdom, United States…), plus **Best rated**.
-3. **Summary** of every deck, then **Save** / **Start over**. Nothing changes until Save.
+- Uses Telegram's topics in private chats (Bot API 9.3 and later). The bot creates and edits them with `createForumTopic` and `editForumTopic`.
+- **Topics are created only by `/setup`**, one for each deck the user chooses to manage. Other Anki decks get no topic.
+- The topic name is the deck's flag and name, e.g. `🇪🇸 Spanish`. Its first message is a pinned summary of the deck's settings.
+- A topic the user created themselves is not linked to any deck. A word sent there gets "This topic isn't linked to a deck. Run /setup in the general chat to add one."
+- **VERIFY:**
+  - how private-chat topics are switched on for the bot (@BotFather);
+  - which python-telegram-bot version supports them;
+  - whether these work inside a private-chat topic: `ForceReply`, media groups, and editing and deleting messages;
+  - whether users can be stopped from creating or deleting topics themselves;
+  - whether a private-chat topic can be closed, or only deleted.
 
-- At startup, and before each add, check that each managed deck, note type and field still exists. If one is gone, tell the user and ask them to run `/setup` again. Jobs for other decks carry on.
+### 15.4 `/setup` (Telegram)
+
+`/setup` is sent in the general chat. Sent inside a deck's topic, it opens that deck's **Edit** directly. It shows the managed decks, each with **Edit** and **Remove**, and a **➕ Add a deck** button.
+
+**➕ Add a deck** is a guided conversation with inline buttons:
+
+1. **Deck.** Buttons for the Anki decks (`deckNames`) not yet managed.
+2. **Note type.** Buttons from `modelNames`. The one used by most notes already in the deck is marked "(used in this deck)" and preselected.
+3. **Language** of the words in this deck. One button per supported language (`es`, `pt`, `en`). Nothing is preselected and nothing is guessed from the deck name: the user always chooses.
+4. **Fields.** For each field of the note type (`modelFieldNames`), toggle buttons for the roles.
+   - The bot preselects roles from the field names (Word/Front/Expression → word; Translation/Meaning → translation; Pronunciation/Audio/Sound → audio; Picture/Image → picture).
+   - It also preselects from what existing notes contain: a field that only holds `[sound:…]` → audio.
+   - Exactly one field must have `word`.
+5. **Translate to** (only if a field has `translation`): language buttons.
+6. **Speaker country** (only if a field has `audio`): **Best rated**, plus the common countries for that language:
+   - es: Argentina, Spain, Mexico…
+   - pt: Brazil, Portugal
+   - en: United Kingdom, United States…
+7. **Summary**, then **Save** / **Cancel**. Nothing changes until Save. On Save, the bot creates the deck's topic, pins the summary there, and replies with a link to it (`https://t.me/<bot_username>/<thread_id>`).
+
+**Edit** goes through the same steps with the current choices preselected. On Save, it updates the pinned summary, and renames the topic if the flag changed.
+
+**Remove** asks for confirmation. Then the deck row is deleted, and its topic is closed (or deleted, depending on what the VERIFY item in §15.3 finds). Jobs already running for that deck finish first.
+
+**Checks:**
+- At startup and before each add, check that each managed deck, note type and field still exists. If one is gone, the bot says so in the general chat and asks the user to run `/setup` → **Edit**. Jobs for other decks carry on.
+- If the bot can't send to a topic because the topic was deleted, it marks the deck "topic missing" and says so in the general chat. **Edit** → Save creates a new topic.
 - A job stores a copy of its deck's settings when it is created, so a `/setup` in the middle does not change jobs already in progress.
 
-### 15.4 Choosing the deck for a word
+### 15.5 Choosing the deck for a word
 
-In this order:
+1. **In a deck's topic:** use that deck.
+2. **In the general chat:** the bot replies "Which deck is 'casa' for?", with one button per managed deck (`🇪🇸 Spanish`, `🇵🇹 Portuguese`, …) and **Cancel**.
+   - On a tap (callback `deck:<job>:<deck_id>`), the bot **moves the word into that deck's topic**: it posts the user's original text there, and the job runs in that topic from then on.
+   - The question in the general chat is edited to "→ 🇪🇸 Spanish", with a link to the topic.
+   - With exactly one managed deck, the bot skips the question and moves the word straight away.
+   - Each word sent in the general chat gets its own question, so several can wait at once.
+3. **In a topic not linked to a deck:** the message from §15.3.
+4. **No managed decks:** "Run /setup first".
 
-1. **One managed deck:** use it.
-2. **Prefix:** `pt: casa`, `es: casa`, `en: house`. A language code picks the deck with that language. If two decks share a language, the bot asks which one.
-3. **Detection:** `lingua-language-detector`, limited to the languages of the managed decks, run on the Spanish-side text (before `=`). If the top language's confidence is high and clearly ahead of the next one, use it. Otherwise ask with one button per candidate deck ("🇪🇸 Spanish · 🇵🇹 Portuguese"), and carry on after the tap. The thresholds are settings, tuned on real words in m16.
-   - **VERIFY** the library's current API, its wheel size in the container, and how it does on single words for es/pt/en.
-   - DeepL's `detected_source_lang` is not used to choose (DeepL is only called after the deck is known), but a mismatch with the chosen deck is logged, to help tune the thresholds.
+**Where messages go:**
+- The new state `AWAITING_DECK` holds a job while the bot waits for that tap. It survives restarts like the other states.
+- Each job stores its `chat_id` and `thread_id`. Every message for that job goes to its topic: albums, pickers, prompts, retry notices, and resumes after a restart.
+- Replies (the §13 and §14 prompts, and the reply-to-picker shortcut) are matched by message id as before, so they also work inside topics.
+- `/queue` inside a topic lists that deck's jobs; in the general chat it lists all jobs, grouped by deck.
+- `/setup` and `/speakers` are used in the general chat.
 
-The new state `CONFIRM_LANGUAGE` holds a job while the bot waits for that answer. It survives restarts like the other states (callback `lang:<job>:<deck_id>`).
+**Language mismatch:** DeepL returns `detected_source_lang`. If it differs from the deck's language, the choice message shows a warning ("⚠️ DeepL thinks this is Portuguese"). The word is not moved automatically: the user can Cancel it and send it in the right topic.
 
-### 15.5 Per-language rules
+### 15.6 Per-language rules
 
 - **Articles** removed for the lookup form:
   - `es`: el la los las un una unos unas lo
@@ -511,16 +548,25 @@ The new state `CONFIRM_LANGUAGE` holds a job while the bot waits for that answer
 - **DeepL:** the source is the deck's language and the target is `translate_to`. Note that DeepL's target codes differ: `EN-US`/`EN-GB`, `PT-BR`/`PT-PT`. **VERIFY** the current list.
 - **Duplicate check:** searches the deck's own name and its `word` field.
 
-### 15.6 Milestones
+### 15.7 Milestones
 
-13. **Deck settings inside the code.** Add a `DeckConfig` type and the `decks` table, created from the old `.env` variables. Change the pipeline so the field roles decide what is fetched and filled (skip Forvo, pictures or DeepL when no field needs them). Add the plain Add/Cancel step for decks without pictures. Add per-language articles. Nothing changes for the user yet; the existing tests are rewritten around `DeckConfig`.
-14. **`/setup`** in Telegram, as in §15.3, including the startup and pre-add checks. README and `.env.example` updated (deck settings removed from `.env`).
-15. **Several decks, chosen by prefix.** `xx:` prefix, a job remembers its deck, `/queue` shows the deck, the summary names the deck. Test with the three real decks: a Spanish word, a Portuguese word, and an English word that goes to Front/Back with audio only.
-16. **Automatic language detection** with lingua and the "which deck?" buttons. Tune the thresholds on a list of real words from the user's decks.
-17. **Meaning field** (if the user wants it; see §15.7).
-18. **End-to-end check** against the container, as in milestone 10, across all three decks, including More pictures, Search for…, choosing the audio, and `/speakers`.
+13. **Deck settings inside the code.**
+    - Add a `DeckConfig` type and the `decks` table, created from the old `.env` variables.
+    - Change the pipeline so the field roles decide what is fetched and filled: skip Forvo, pictures or DeepL when no field needs them.
+    - Add the plain Add/Cancel step for decks without pictures, and the per-language articles.
+    - Nothing changes for the user yet. The existing tests are rewritten around `DeckConfig`.
+14. **`/setup` and deck topics**, as in §15.3–15.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §15.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
+15. **Several decks, one topic each**, as in §15.5:
+    - topic → deck;
+    - the "which deck?" question in the general chat, and moving the word to the chosen topic;
+    - every job message sent to its own topic, including after a restart;
+    - `/queue` per topic, and the DeepL mismatch warning.
 
-### 15.7 Open items for version 2
+    Test with the three real decks: a Spanish word, a Portuguese word, an English word that goes to Front/Back with audio only, and one word sent in the general chat.
+16. **Meaning field** (if the user wants it; see §15.8).
+17. **End-to-end check** against the container, as in milestone 10, across all three topics. Include the general-chat question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while a job waits in a topic.
+
+### 15.8 Open items for version 2
 
 - **Meaning role:** what should fill a "meaning" field? Options: a dictionary API (for example a free English dictionary for the English deck), or leaving the role out until a deck needs it.
 - **Picture search for English words:** the search already uses English, so the word itself is the query. Confirm that this is wanted for decks without a translation.
