@@ -300,7 +300,7 @@ The picker text also shows the query used: `Searched: cupboard`.
 
 - **🔄 More pictures** (`more:<job>`): the next results for the same query, skipping URLs already shown for this job.
   - Pexafy: `page` (from 1) with a fixed `per_page=4`. The reply's `pagination.has_more` says whether there is more. A text search stops after 100 results. Checked live on 2026-12-17.
-  - Pixabay: `page` (from 1) with `per_page=4`. `totalHits` (at most 500) says how far it goes. A page past the end is a 400 "out of valid range", taken as "no more". From the docs; not tried live, as there was no Pixabay key.
+  - Pixabay: `page` (from 1) with `per_page=4`. `totalHits` (at most 500) says how far it goes. A page past the end is a 400 `"page" is out of valid range`, taken as "no more". Checked live on 2026-12-17: `mortadela` (14 results) gave batches of 4, 4, 4 and 2, then no More button. Pixabay matches loosely, so most searches reach the 500 cap.
   - Each provider remembers how many of its results were looked at, so a result that did not fit one batch comes first in the next. A batch asks each provider for at most 2 pages.
 - **🔍 Search for…** (`search:<job>`): the bot sends "What should I search for?" with Telegram's `ForceReply` (`input_field_placeholder` = "e.g. kitchen cupboard"). The text of the user's **reply to that message** becomes the new query, starting from page 1.
 - **Shortcut:** a text reply to the picker message itself is also taken as a new query.
