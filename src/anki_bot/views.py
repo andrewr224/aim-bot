@@ -36,7 +36,8 @@ def format_entry(entry: Entry, translation: str, source: str) -> str:
 
 
 def picture_rows(job_id: int, batch: int, n_candidates: int, *, more: bool) -> list[list[Button]]:
-    """[1]–[4], Skip, then More pictures (unless nothing is left) and Search for…
+    """[1]–[4], Skip, then More pictures (unless nothing is left) and Search for…,
+    then Use my own (PLAN.md §15.1).
 
     The picture buttons carry the batch number, so a late tap on an older
     picker cannot pick a picture from the newest batch.
@@ -53,6 +54,7 @@ def picture_rows(job_id: int, batch: int, n_candidates: int, *, more: bool) -> l
     if more:
         search.insert(0, Button("🔄 More pictures", callback_data=f"more:{job_id}"))
     rows.append(search)
+    rows.append([Button("📎 Use my own", callback_data=f"own:{job_id}")])
     return rows
 
 

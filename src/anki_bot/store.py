@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS speakers (  -- PLAN.md §14.3
 CREATE TABLE IF NOT EXISTS prompts (  -- ForceReply prompts other than the picture search
     message_id INTEGER PRIMARY KEY,
     job_id     INTEGER NOT NULL,
-    kind       TEXT NOT NULL,  -- "audio_word"
+    kind       TEXT NOT NULL,  -- "audio_word" or "own_picture"
     term       INTEGER NOT NULL
 );
 PRAGMA user_version = 4;
@@ -230,6 +230,13 @@ class JobStore:
             "SELECT * FROM jobs WHERE picker_message_id = ? OR query_prompt_message_id = ?"
             " ORDER BY id DESC LIMIT 1",
             (message_id, message_id),
+        ).fetchone()
+        return Job.from_row(row) if row else None
+
+    def find_by_word_message(self, message_id: int) -> Job | None:
+        """The job the user started with this message, if any."""
+        row = self._db.execute(
+            "SELECT * FROM jobs WHERE message_id = ? ORDER BY id DESC LIMIT 1", (message_id,)
         ).fetchone()
         return Job.from_row(row) if row else None
 

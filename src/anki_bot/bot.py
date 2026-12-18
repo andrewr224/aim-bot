@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import logging
+import shutil
 from collections.abc import Awaitable
 from dataclasses import replace
 
@@ -37,7 +38,7 @@ from telegram.ext import (
 )
 
 from . import audio as au
-from . import net
+from . import media, net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_setup
 from .config import Settings
 from .parser import HELP_TEXT, Entry, ParseError, parse_entry
@@ -143,7 +144,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if replied is not None:
         prompt = pipeline.store.find_prompt(replied.message_id)
         if prompt is not None:
-            job, _, index = prompt
+            job, kind, index = prompt
+            if kind == OWN_PROMPT_KIND:
+                await message.reply_text("Reply to that message with a GIF, photo or video.")
+                return
             await on_word_reply(context.bot, pipeline, job, index, message)
             return
         job = pipeline.store.find_by_message(replied.message_id)
@@ -484,6 +488,120 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
         await best_effort(
             bot.edit_message_reply_markup(job.chat_id, picker.message_id, reply_markup=None), "remove buttons"
         )
+
+
+# --- the user's own picture (PLAN.md §15.1): AWAITING_CHOICE → READY ---
+
+OWN_PROMPT_KIND = "own_picture"
+OWN_PROMPT = "Send me a GIF, photo or video for “{word}”."
+OWN_PLACEHOLDER = "Attach a GIF, photo or video"
+MAX_DOWNLOAD = 20 * 1024 * 1024  # Telegram's limit for bots
+
+
+async def on_own(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """📎 Use my own: ask for the file; a reply to the prompt belongs to this word."""
+    query = update.callback_query
+    job_id = int(query.data.split(":")[1])
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.get(job_id)
+    if job is None or job.state is not State.AWAITING_CHOICE:
+        await already_handled(query)
+        return
+    await best_effort(query.answer(), "answer the tap")
+    prompt = await ask_for_text(context.bot, job, OWN_PROMPT.format(word=job.word), OWN_PLACEHOLDER)
+    if prompt is not None:
+        pipeline.store.add_prompt(prompt.message_id, job.id, OWN_PROMPT_KIND, 0)
+
+
+def attached_file(message: Message):
+    """The GIF, video or picture in a message, or None for anything else."""
+    # Telegram also fills in ``document`` for a GIF, so look at ``animation`` first.
+    if message.animation or message.video:
+        return message.animation or message.video
+    if message.photo:
+        return message.photo[-1]  # the largest size
+    document = message.document
+    if document and (document.mime_type or "").startswith(("image/", "video/")):
+        return document
+    return None
+
+
+def job_for_file(pipeline: Pipeline, message: Message) -> tuple[Job | None, str]:
+    """(the job a file is for, or None; what to tell the user if None).
+
+    A reply names its word. Otherwise the file is used only if one word could be meant.
+    """
+    store = pipeline.store
+    replied = message.reply_to_message
+    if replied is not None:
+        prompt = store.find_prompt(replied.message_id)
+        job = (
+            prompt[0] if prompt
+            else store.find_by_message(replied.message_id) or store.find_by_word_message(replied.message_id)
+        )
+        if job is None:
+            return None, "I can't tell which word this is for. Reply to the word, or to its message with the buttons."
+        if job.state is not State.AWAITING_CHOICE:
+            return None, f"{job.word} is not waiting for a picture ({STATE_LABELS[job.state]})."
+        return job, ""
+    waiting = store.list([State.RECEIVED, State.ENRICHED, State.AWAITING_CHOICE])
+    if len(waiting) > 1:
+        return None, "Which word is this for? Reply to its message with the picture."
+    if not waiting:
+        return None, "No word is waiting for a picture. Send the word first."
+    if waiting[0].state is not State.AWAITING_CHOICE:
+        return None, f"Still fetching {waiting[0].word}. Send the picture again once its buttons appear."
+    return waiting[0], ""
+
+
+async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A GIF, photo or video: use it for the waiting word. Sending it approves the note."""
+    message = update.effective_message
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    # An album arrives as one message per item: use the first and ignore the others.
+    group = message.media_group_id
+    if group is not None:
+        if context.bot_data.get("last_album") == group:
+            return
+        context.bot_data["last_album"] = group
+
+    attached = attached_file(message)
+    if attached is None:
+        await message.reply_text("I can only use a GIF, photo or video as a picture.")
+        return
+    job, problem = job_for_file(pipeline, message)
+    if job is None:
+        await message.reply_text(problem)
+        return
+    if job.id in pipeline.busy:
+        await message.reply_text("Still fetching. Try again in a moment.")
+        return
+    if (attached.file_size or 0) > MAX_DOWNLOAD:
+        await message.reply_text("That file is too big: Telegram lets bots download at most 20 MB.")
+        return
+
+    pipeline.busy.add(job.id)
+    try:
+        file = await context.bot.get_file(attached.file_id)
+        data = bytes(await file.download_as_bytearray())
+        chosen = await pipeline.choose_own(job, data)
+    except TelegramError as exc:
+        log.warning("job %s: could not download the user's file: %s", job.id, exc)
+        await message.reply_text("⚠️ I could not download that file from Telegram. Try again.")
+        return
+    except media.MediaError as exc:
+        await message.reply_text(f"⚠️ {exc}\n{job.word} is still waiting for a picture.")
+        return
+    finally:
+        pipeline.busy.discard(job.id)
+    if not chosen:  # cancelled while converting
+        return
+    if job.picker_message_id:
+        await best_effort(
+            context.bot.edit_message_reply_markup(job.chat_id, job.picker_message_id, reply_markup=None),
+            "remove the buttons",
+        )
+    await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
 
 
 # --- choosing the audio (PLAN.md §14): AWAITING_CHOICE → AWAITING_CHOICE ---
@@ -839,6 +957,8 @@ async def post_init(app: Application) -> None:
     log.info("bot @%s started; answering user %s only", me.username, settings.allowed_user_id)
     if not (settings.pexafy_api_key or settings.pixabay_api_key):
         log.warning("PEXAFY_API_KEY and PIXABAY_API_KEY are both unset; notes get no pictures")
+    if shutil.which(media.FFMPEG) is None:
+        log.warning("ffmpeg is not installed; the user's own GIFs and videos cannot be used")
 
     async with AnkiClient(settings.anki_connect_url) as anki:
         try:
@@ -890,9 +1010,16 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CommandHandler("speakers", cmd_speakers))
     app.add_handler(MessageHandler(filters.COMMAND, cmd_unknown))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    files = (
+        filters.ANIMATION | filters.PHOTO | filters.VIDEO | filters.VIDEO_NOTE
+        | filters.Document.ALL | filters.Sticker.ALL
+    )
+    # New messages only: editing an old caption must not send its picture again.
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & files, on_file))
     app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
     app.add_handler(CallbackQueryHandler(on_more, pattern=r"^more:\d+$"))
     app.add_handler(CallbackQueryHandler(on_search, pattern=r"^search:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_own, pattern=r"^own:\d+$"))
     app.add_handler(CallbackQueryHandler(on_track, pattern=r"^aud:\d+:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_more_audio, pattern=r"^a(more|hidden):\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_no_audio, pattern=r"^anone:\d+:\d+$"))

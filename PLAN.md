@@ -506,7 +506,7 @@ The Tenor API closed on 2026-06-30, and KLIPY is one of its replacements. `KLIPY
 
 ### 15.4 Milestones
 
-13. **Use my own**, §15.1–15.2: the WebP check in Anki, then the conversion, the button, the matching of files to words, and `ffmpeg` in the `Containerfile`. Update the README.
+13. **Use my own** (done 2026-12-18; GIFs and photos checked in Telegram, real videos only in automated tests), §15.1–15.2: the WebP check in Anki, then the conversion, the button, the matching of files to words, and `ffmpeg` in the `Containerfile`. Update the README.
 14. **KLIPY**, §15.3: first search about 10 real verbs with a test key and show the user the results. If they are mostly jokes, try the same verbs with GIPHY (§15.3), then decide together. Then the provider, the 🎞/🖼 switch and the verb rule. Update the README and `.env.example`.
 
 ### 15.5 Tests
@@ -523,7 +523,7 @@ The Tenor API closed on 2026-06-30, and KLIPY is one of its replacements. `KLIPY
 
 ## 16. Version 2: several decks (milestones 15–19)
 
-Milestones 1–12 are done; milestones 13–14 are §15. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
+Milestones 1–13 are done; milestone 14 is §15.3. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
 
 ### 16.1 What the user's Anki looks like today (checked 2026-12-17)
 

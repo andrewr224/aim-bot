@@ -23,7 +23,7 @@ from pathlib import Path
 import httpx
 
 from . import audio as au
-from . import forvo
+from . import forvo, media
 from .anki import AnkiClient, AnkiError, AnkiUnavailable
 from .config import Settings
 from .images import SearchResult, compress, find_candidates, image_query
@@ -489,6 +489,26 @@ class Pipeline:
                 )
         return self.store.transition(
             job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen, warnings=warnings
+        )
+
+    async def choose_own(self, job: Job, data: bytes) -> bool:
+        """Use a file the user sent as the picture; like a tap, this approves the note.
+
+        Raises MediaError if the file cannot be used: the job then keeps waiting.
+        Returns False if the job left AWAITING_CHOICE meanwhile (a /cancel).
+        """
+        picture, ext = await media.prepare(
+            data, self.settings.image_max_side, self.settings.image_keep_max_kb
+        )
+        current = self.store.get(job.id)
+        if current is None or current.state is not State.AWAITING_CHOICE:
+            return False
+        # No await from here on, so nothing can change the job in between.
+        chosen = media_name("pic", job.entry.terms[0].lookup, job.id, ext)
+        self._save(job.id, chosen, picture)
+        log.info("job %s: the user's own picture, %d → %d bytes (%s)", job.id, len(data), len(picture), ext)
+        return self.store.transition(
+            job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen
         )
 
     # --- duplicates ---

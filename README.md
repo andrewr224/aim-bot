@@ -10,7 +10,8 @@ word, and it:
    picks and puts them first next time;
 3. shows up to four pictures (Pexafy, then Pixabay) to choose from. If none
    fits, **🔄 More pictures** shows the next ones, and **🔍 Search for…** (or
-   a reply to the picker) searches for your own words;
+   a reply to the picker) searches for your own words. You can also send your
+   own GIF, photo or video (see below);
 4. adds the note to Anki once you tap a picture or **Skip**.
 
 If the word is already in the deck, it asks **Add anyway** / **Cancel** first.
@@ -30,6 +31,16 @@ echar de menos
 
 Commas separate terms; each gets its own pronunciation. A leading article is
 kept in the note but ignored for lookups.
+
+## Your own GIFs and pictures
+
+While a word waits for a picture, send a GIF, photo or video to the chat, for
+example from Telegram's GIF search. It is used as the picture, and the note is
+added right away, like tapping a picture. If several words are waiting, reply
+to the one you mean, or tap its **📎 Use my own** button first.
+
+GIFs and videos become a small animated picture without sound: the first 6
+seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.
 
 ## Commands
 

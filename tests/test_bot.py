@@ -62,7 +62,9 @@ def test_picker_keyboard_numbers_and_skip():
 
 def test_picker_keyboard_without_pictures():
     kb = picker_keyboard(12, 0, 0, more=False).inline_keyboard
-    assert [[b.text for b in row] for row in kb] == [["Skip → add without picture"], ["🔍 Search for…"]]
+    assert [[b.text for b in row] for row in kb] == [
+        ["Skip → add without picture"], ["🔍 Search for…"], ["📎 Use my own"]
+    ]
 
 
 def test_callback_data_fits_telegram_limit():
@@ -530,7 +532,7 @@ async def test_last_batch_hides_more_and_then_says_no_more(real_pipeline, pictur
     context = SimpleNamespace(bot=bot, bot_data={"pipeline": p})
     await on_more(tap(f"more:{job.id}")[0], context)  # picture 4, the last
     rows = keyboard_rows(bot.calls[1][2]["reply_markup"])
-    assert rows[-1] == [f"search:{job.id}"]  # no More pictures
+    assert rows[-2:] == [[f"search:{job.id}"], [f"own:{job.id}"]]  # no More pictures
 
     # A late tap on an older More button: nothing new, the buttons stay.
     bot = FakeBot()
