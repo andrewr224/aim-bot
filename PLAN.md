@@ -424,7 +424,7 @@ Every speaker starts at 0. Scores are capped at **±36**, so leaving tier ±2 ta
 - **Checked on 2026-12-17:**
   - Telegram: an album holds 2–10 items, and audio can only be grouped with audio. A single recording is sent with `send_audio`. An album returns one message per item and cannot carry buttons.
   - Forvo: whether mp3 downloads count toward the 500-a-day limit is still unknown. The page that defines a request refuses automated reads. The bot counts only API requests.
-- In version 2 (§15), a deck with no `audio` field gets no audio albums and no 🔊 rows.
+- In version 2 (§16), a deck with no `audio` field gets no audio albums and no 🔊 rows.
 
 ### 14.6 Tests
 
@@ -441,11 +441,91 @@ Every speaker starts at 0. Scores are capped at **±36**, so leaving tier ±2 ta
   - `echar de menos`: Other word…
   - Cancel a note after More audio, and check that no scores changed.
 
-## 15. Version 2: several decks (milestones 13–17)
+## 15. Your own pictures and GIFs (milestones 13–14)
 
-Milestones 1–10 are done; milestones 11–12 are §13–14. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§15.3).
+Moving pictures suit verbs better than photos. Milestone 13 lets the user give the bot their own GIF, photo or video; milestone 14 adds a GIF search. Both come before the multi-deck work.
 
-### 15.1 What the user's Anki looks like today (checked 2026-12-17)
+### 15.1 Use my own (milestone 13)
+
+While a word waits for a picture, the user can send one to the chat: from their gallery, forwarded, or from Telegram's own GIF search.
+
+- **Accepted:** a GIF, a photo, a video, or an image or GIF sent as a file. Stickers are not accepted. A caption is ignored. From an album, only the first item is used.
+- **Sending it is the approval**, like tapping [1]–[4]: the note is added with the ticked audio. There is no second confirmation.
+- **Which word it belongs to:**
+  1. If it is a reply to a word's choice message, its "use my own" prompt or the original word message: that word.
+  2. If it is not a reply and exactly one word is waiting: that word.
+  3. If several are waiting: "Which word is this for? Reply to its message with the picture."
+  4. If none is waiting: "No word is waiting for a picture."
+- **📎 Use my own** (`own:<job>`): a new picker button. The bot sends "Send me a GIF, photo or video for 'correr'" with `ForceReply`, so the answer is tied to the right word. The prompt's message id is stored, so it works after a restart.
+- If the file cannot be used (too big, broken, unknown type), say why and keep the word waiting with all its buttons.
+
+### 15.2 Moving pictures in Anki
+
+Telegram delivers GIFs as silent MP4 files, which Anki does not play reliably inside a card. They are converted to **animated WebP**, shown with the same `<img>` tag as photos.
+
+- **Check first, before writing the code:** put one animated WebP in a test card and look at it in Anki desktop and in AnkiDroid (the user reviews on Android). If it does not play, use GIF files instead (larger).
+- Convert with `ffmpeg` (added to the `Containerfile`; **VERIFY** that its build can write animated WebP, and how much it adds to the image size).
+  - No sound, endless loop, only the first 6 s, 12 frames per second, longest side 320 px.
+  - Aim for at most 400 KB. If it is larger, retry once with lower quality and 8 frames per second, then accept the result up to 1 MB. Above that, refuse it as too big.
+  - These numbers are starting points, to be tuned on real GIFs.
+  - Run it as a subprocess with an argument list (no shell), a 30 s timeout, and local files only.
+- Real `.gif` files go the same way. The current `compress()` would keep only their first frame.
+- Photos and still images use the compression in §4.3.
+- File name: `pic_<slug>_<jobid>_<random>.webp`.
+- Telegram bots can only download files up to 20 MB. Check `file_size` before downloading.
+
+### 15.3 GIF search with KLIPY (milestone 14)
+
+The Tenor API closed on 2026-06-30, and KLIPY is one of its replacements. `KLIPY_API_KEY` is optional: without it there is no GIF search and the picker stays as it is.
+
+- **🎞 GIFs** / **🖼 Photos** (`kind:<job>:<gif|photo>`): a picker button that switches between the two. It searches the same words in the other kind and sends a new batch, as in §13.2. More pictures and Search for… stay in the current kind.
+- **Verbs start with GIFs**, everything else with photos. A word counts as a verb if its translation starts with "to ", or if it was sent without an article and its first word is an infinitive (`-ar`, `-er`, `-ir`, or those with `-se`). A wrong guess such as `mujer` costs one tap on 🖼 Photos.
+- The leading "to " is removed from the query: "to run" → `run`.
+- If a verb has no GIFs, or KLIPY fails, show photos instead and say so.
+- Candidates are downloaded as small MP4s and sent as a **video** album captioned 1–4, because Telegram albums do not accept GIFs. The chosen one goes through the conversion in §15.2. **VERIFY** that short silent MP4s stay in one album.
+- New column: `image_kind` (`photo` or `gif`).
+
+**The API** (docs.klipy.com, read 2026-12-18):
+- Search parameters: `q`, `page` (from 1), `per_page` (8–50), `customer_id`, `locale`, `content_filter` (`off`, `low`, `medium`, `high`), `format_filter` (`gif`, `webp`, `jpg`, `mp4`, `webm`). Sizes are `hd`, `md`, `sm` and `xs`.
+- Use `per_page=8`, `content_filter=high` and `format_filter=mp4`. Pages hold 8 and a batch shows 4, so the paging in `images.py` needs a page size per provider.
+- `customer_id`, if it is required, is a fixed word such as `anki-bot`, never the Telegram user id.
+- The key is part of the URL path, so keep request URLs and raw `httpx` errors out of the log and out of messages.
+- **Attribution:** KLIPY requires "Search KLIPY" as the placeholder of the search field. Use it as the `input_field_placeholder` of Search for… in GIF mode, and show "KLIPY" in the captions.
+- Results can contain ads (items with HTML `content`). Skip anything without an MP4.
+- **VERIFY** with a real key:
+  - the exact URL (third-party guides give `https://api.klipy.com/api/v1/<key>/gifs/search`), the reply's fields, and how it reports the last page;
+  - the error replies;
+  - the test key's limit: the docs say 100 requests per hour, but a search result for klipy.com said 100 per minute. Production access is requested in the Partner Panel.
+- **Check the terms** before building: the docs pages read so far say nothing about saving files, and the bot keeps the chosen GIF in Anki.
+
+**Fallback: GIPHY.** If KLIPY's results, limits or terms are not good enough, try GIPHY before giving up on GIF search. It would replace KLIPY, not run beside it; the picker, the verb rule and the conversion stay the same.
+- A new key is a free beta key, limited to 100 calls per hour, which should be enough for one user. A production key is paid, with custom pricing (GIPHY support pages, 2026-12-18).
+- Expect the same kind of content as KLIPY (many reactions and memes), so run the same 10 verbs through it first.
+- **VERIFY** in GIPHY's API terms: whether a chosen GIF may be saved in Anki, and what attribution is required (third-party guides mention a "Powered by GIPHY" mark).
+- If neither works, "Use my own" (§15.1) still covers verbs.
+
+### 15.4 Milestones
+
+13. **Use my own**, §15.1–15.2: the WebP check in Anki, then the conversion, the button, the matching of files to words, and `ffmpeg` in the `Containerfile`. Update the README.
+14. **KLIPY**, §15.3: first search about 10 real verbs with a test key and show the user the results. If they are mostly jokes, try the same verbs with GIPHY (§15.3), then decide together. Then the provider, the 🎞/🖼 switch and the verb rule. Update the README and `.env.example`.
+
+### 15.5 Tests
+
+- Mocked tests:
+  - each way of matching a file to a word, including after a restart;
+  - an unusable or oversized file leaves the word waiting;
+  - an album uses only its first item;
+  - a real short MP4 and a GIF become an animated WebP within the limits;
+  - the verb rule: `correr`, `echar de menos`, `lavarse`, `el lugar`, `mujer`, `gato`;
+  - KLIPY paging, skipped ads, the fallback to photos, and the key staying out of logs.
+- Telegram test, milestone 13: a GIF from Telegram's search, a photo from the gallery, a short video with sound, and two words waiting at once.
+- Telegram test, milestone 14: `correr` (GIFs first), switch to photos and back, More, Search for…, then pick. Check that the card moves in Anki.
+
+## 16. Version 2: several decks (milestones 15–19)
+
+Milestones 1–12 are done; milestones 13–14 are §15. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
+
+### 16.1 What the user's Anki looks like today (checked 2026-12-17)
 
 | Deck | Note type | Fields | What the notes hold |
 |---|---|---|---|
@@ -455,7 +535,7 @@ Milestones 1–10 are done; milestones 11–12 are §13–14. Version 2 lets the
 
 So the decks really do differ: English has no translation and keeps its audio on the back. Nothing about this may be hardcoded; it all comes from `/setup`.
 
-### 15.2 Configuration
+### 16.2 Configuration
 
 - `.env` keeps only secrets and the machine setup: `TELEGRAM_BOT_TOKEN`, `ALLOWED_USER_ID`, the API keys, `ANKI_CONNECT_URL`, `DATA_DIR`, `IMAGE_MAX_SIDE`, `IMAGE_KEEP_MAX_KB`.
 - Deck settings live in SQLite (`bot.db`, table `decks`), written by `/setup`. One row per managed deck:
@@ -467,17 +547,17 @@ So the decks really do differ: English has no translation and keeps its audio on
     - `translation`: DeepL into `translate_to`, or the user's `= …` text.
     - `audio`: Forvo `[sound:…]`.
     - `picture`: the chosen picture.
-    - `meaning`: a definition. Its source is an open item (§15.8).
+    - `meaning`: a definition. Its source is an open item (§16.8).
     - none: the field is left alone.
 
     A field may hold several roles, joined with a space. For example, English `Back` = `audio` + `picture`.
   - `translate_to`: the target language when a field has the `translation` role (default `en`).
   - `forvo_country`: the preferred speaker country, or none for "best rated".
-  - `thread_id`: the deck's topic in the bot chat (§15.3).
+  - `thread_id`: the deck's topic in the bot chat (§16.3).
 - A step whose role no field has is skipped entirely. No audio field means no Forvo request, and no picture field means no image search and no picker. In that case the bot asks for a plain **Add** / **Cancel** before adding, because the picture tap is no longer there to serve as approval.
 - **Upgrade path.** If the `decks` table is empty but the old `ANKI_DECK`/`FIELD_*` variables are set, create one deck row from them at startup, with no topic. Until `/setup` → **Edit** gives it a topic, words sent in the general chat go straight to that deck, so the running bot keeps working. If there are no decks at all, answer every word with "Run /setup first".
 
-### 15.3 Deck topics
+### 16.3 Deck topics
 
 Each managed deck has its own **topic** in the private chat with the bot. Where a word is sent decides its deck. There are no language prefixes and no language detection.
 
@@ -492,7 +572,7 @@ Each managed deck has its own **topic** in the private chat with the bot. Where 
   - whether users can be stopped from creating or deleting topics themselves;
   - whether a private-chat topic can be closed, or only deleted.
 
-### 15.4 `/setup` (Telegram)
+### 16.4 `/setup` (Telegram)
 
 `/setup` is sent in the general chat. Sent inside a deck's topic, it opens that deck's **Edit** directly. It shows the managed decks, each with **Edit** and **Remove**, and a **➕ Add a deck** button.
 
@@ -514,14 +594,14 @@ Each managed deck has its own **topic** in the private chat with the bot. Where 
 
 **Edit** goes through the same steps with the current choices preselected. On Save, it updates the pinned summary, and renames the topic if the flag changed.
 
-**Remove** asks for confirmation. Then the deck row is deleted, and its topic is closed (or deleted, depending on what the VERIFY item in §15.3 finds). Jobs already running for that deck finish first.
+**Remove** asks for confirmation. Then the deck row is deleted, and its topic is closed (or deleted, depending on what the VERIFY item in §16.3 finds). Jobs already running for that deck finish first.
 
 **Checks:**
 - At startup and before each add, check that each managed deck, note type and field still exists. If one is gone, the bot says so in the general chat and asks the user to run `/setup` → **Edit**. Jobs for other decks carry on.
 - If the bot can't send to a topic because the topic was deleted, it marks the deck "topic missing" and says so in the general chat. **Edit** → Save creates a new topic.
 - A job stores a copy of its deck's settings when it is created, so a `/setup` in the middle does not change jobs already in progress.
 
-### 15.5 Choosing the deck for a word
+### 16.5 Choosing the deck for a word
 
 1. **In a deck's topic:** use that deck.
 2. **In the general chat:** the bot replies "Which deck is 'casa' for?", with one button per managed deck (`🇪🇸 Spanish`, `🇵🇹 Portuguese`, …) and **Cancel**.
@@ -529,51 +609,53 @@ Each managed deck has its own **topic** in the private chat with the bot. Where 
    - The question in the general chat is edited to "→ 🇪🇸 Spanish", with a link to the topic.
    - With exactly one managed deck, the bot skips the question and moves the word straight away.
    - Each word sent in the general chat gets its own question, so several can wait at once.
-3. **In a topic not linked to a deck:** the message from §15.3.
+3. **In a topic not linked to a deck:** the message from §16.3.
 4. **No managed decks:** "Run /setup first".
 
 **Where messages go:**
 - The new state `AWAITING_DECK` holds a job while the bot waits for that tap. It survives restarts like the other states.
 - Each job stores its `chat_id` and `thread_id`. Every message for that job goes to its topic: albums, pickers, prompts, retry notices, and resumes after a restart.
 - Replies (the §13 and §14 prompts, and the reply-to-picker shortcut) are matched by message id as before, so they also work inside topics.
+- A picture or GIF sent without a reply (§15.1) is matched only to words waiting in the same topic.
 - `/queue` inside a topic lists that deck's jobs; in the general chat it lists all jobs, grouped by deck.
 - `/setup` and `/speakers` are used in the general chat.
 
 **Language mismatch:** DeepL returns `detected_source_lang`. If it differs from the deck's language, the choice message shows a warning ("⚠️ DeepL thinks this is Portuguese"). The word is not moved automatically: the user can Cancel it and send it in the right topic.
 
-### 15.6 Per-language rules
+### 16.6 Per-language rules
 
 - **Articles** removed for the lookup form:
   - `es`: el la los las un una unos unas lo
   - `pt`: o a os as um uma uns umas
   - `en`: the a an, plus `to` before a verb ("to miss" → "miss")
+- **Verb rule** for GIFs (§15.3): `pt` infinitives end in `-ar`, `-er`, `-ir` or `-or`; in `en`, the word was sent with `to`.
 - **Forvo:** the language code in the URL comes from the deck's language.
 - **DeepL:** the source is the deck's language and the target is `translate_to`. Note that DeepL's target codes differ: `EN-US`/`EN-GB`, `PT-BR`/`PT-PT`. **VERIFY** the current list.
 - **Duplicate check:** searches the deck's own name and its `word` field.
 
-### 15.7 Milestones
+### 16.7 Milestones
 
-13. **Deck settings inside the code.**
+15. **Deck settings inside the code.**
     - Add a `DeckConfig` type and the `decks` table, created from the old `.env` variables.
     - Change the pipeline so the field roles decide what is fetched and filled: skip Forvo, pictures or DeepL when no field needs them.
     - Add the plain Add/Cancel step for decks without pictures, and the per-language articles.
     - Nothing changes for the user yet. The existing tests are rewritten around `DeckConfig`.
-14. **`/setup` and deck topics**, as in §15.3–15.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §15.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
-15. **Several decks, one topic each**, as in §15.5:
+16. **`/setup` and deck topics**, as in §16.3–16.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §16.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
+17. **Several decks, one topic each**, as in §16.5:
     - topic → deck;
     - the "which deck?" question in the general chat, and moving the word to the chosen topic;
     - every job message sent to its own topic, including after a restart;
     - `/queue` per topic, and the DeepL mismatch warning.
 
     Test with the three real decks: a Spanish word, a Portuguese word, an English word that goes to Front/Back with audio only, and one word sent in the general chat.
-16. **Meaning field** (if the user wants it; see §15.8).
-17. **End-to-end check** against the container, as in milestone 10, across all three topics. Include the general-chat question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while a job waits in a topic.
+18. **Meaning field** (if the user wants it; see §16.8).
+19. **End-to-end check** against the container, as in milestone 10, across all three topics. Include the general-chat question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while a job waits in a topic.
 
-### 15.8 Open items for version 2
+### 16.8 Open items for version 2
 
 - **Meaning role:** what should fill a "meaning" field? Options: a dictionary API (for example a free English dictionary for the English deck), or leaving the role out until a deck needs it.
 - **Picture search for English words:** the search already uses English, so the word itself is the query. Confirm that this is wanted for decks without a translation.
 
-## 16. Ideas for later versions
+## 17. Ideas for later versions
 
 - None at the moment.
