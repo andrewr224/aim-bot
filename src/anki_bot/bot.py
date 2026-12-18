@@ -408,12 +408,26 @@ async def already_handled(query) -> None:
     await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
 
 
+async def drop_prompts(bot: Bot, store: JobStore, job: Job) -> None:
+    """Delete the job's ForceReply prompts. While one is in the chat, Telegram can open
+    the chat as a reply to it every time, even after it was answered."""
+    for message_id in store.open_prompts(job.id):
+        try:
+            await bot.delete_message(job.chat_id, message_id)
+        except BadRequest as exc:  # already gone, or too old to delete: trying again won't help
+            log.info("job %s: could not delete prompt %s: %s", job.id, message_id, exc)
+        except TelegramError as exc:  # retry_ready tries again once the job is past its choice
+            log.warning("job %s: could not delete prompt %s: %s", job.id, message_id, exc)
+            continue
+        store.forget_prompt(message_id)
+
+
 async def ask_for_text(
-    bot: Bot, job: Job, prompt: str, placeholder: str
+    bot: Bot, store: JobStore, job: Job, prompt: str, placeholder: str
 ) -> Message | None:
-    """A ForceReply prompt under the choice message."""
+    """A ForceReply prompt under the choice message, in place of the job's earlier one."""
     try:
-        return await bot.send_message(
+        message = await bot.send_message(
             job.chat_id,
             prompt,
             reply_markup=ForceReply(input_field_placeholder=placeholder),
@@ -425,6 +439,8 @@ async def ask_for_text(
     except TelegramError as exc:
         log.warning("job %s: could not ask for text: %s", job.id, exc)
         return None
+    await drop_prompts(bot, store, job)
+    return message
 
 
 async def on_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -437,7 +453,7 @@ async def on_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await already_handled(query)
         return
     await best_effort(query.answer(), "answer the tap")
-    prompt = await ask_for_text(context.bot, job, SEARCH_PROMPT, SEARCH_PLACEHOLDER)
+    prompt = await ask_for_text(context.bot, pipeline.store, job, SEARCH_PROMPT, SEARCH_PLACEHOLDER)
     if prompt is not None:
         pipeline.store.transition(
             job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, query_prompt_message_id=prompt.message_id
@@ -464,6 +480,7 @@ async def on_search_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Messa
         await message.reply_text("Still fetching. Try again in a moment.")
         return
     log.info("job %s: new picture search %r", job.id, words)
+    await drop_prompts(bot, pipeline.store, job)
     await show_new_pictures(bot, pipeline, job.id, words)
 
 
@@ -545,7 +562,9 @@ async def on_own(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await already_handled(query)
         return
     await best_effort(query.answer(), "answer the tap")
-    prompt = await ask_for_text(context.bot, job, OWN_PROMPT.format(word=job.word), OWN_PLACEHOLDER)
+    prompt = await ask_for_text(
+        context.bot, pipeline.store, job, OWN_PROMPT.format(word=job.word), OWN_PLACEHOLDER
+    )
     if prompt is not None:
         pipeline.store.add_prompt(prompt.message_id, job.id, OWN_PROMPT_KIND, 0)
 
@@ -643,6 +662,7 @@ async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             context.bot.edit_message_reply_markup(job.chat_id, job.picker_message_id, reply_markup=None),
             "remove the buttons",
         )
+    await drop_prompts(context.bot, pipeline.store, job)
     await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
 
 
@@ -714,7 +734,8 @@ async def on_other_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     await best_effort(query.answer(), "answer the tap")
     prompt = await ask_for_text(
-        context.bot, job, WORD_PROMPT.format(word=job.audio[index]["word"]), WORD_PLACEHOLDER
+        context.bot, pipeline.store, job,
+        WORD_PROMPT.format(word=job.audio[index]["word"]), WORD_PLACEHOLDER,
     )
     if prompt is not None:
         pipeline.store.add_prompt(prompt.message_id, job.id, "audio_word", index)
@@ -732,6 +753,7 @@ async def on_word_reply(bot: Bot, pipeline: Pipeline, job: Job, index: int, mess
         await message.reply_text("Still fetching. Try again in a moment.")
         return
     log.info("job %s: other Forvo word %r for term %s", job.id, word, index)
+    await drop_prompts(bot, pipeline.store, job)
     await run_audio_step(bot, pipeline, job.id, index, lambda j: pipeline.audio_other_word(j, index, word))
 
 
@@ -804,6 +826,7 @@ async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # ~15 s late (for example after a network drop), but the note must still be added.
     await best_effort(query.answer(), "answer the tap")
     await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+    await drop_prompts(context.bot, pipeline.store, job)
     await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
 
 
@@ -817,6 +840,7 @@ async def on_cancel_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     await best_effort(query.answer(), "answer the tap")
     await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+    await drop_prompts(context.bot, pipeline.store, job)
     await notify(context.bot, job, f"🚫 Cancelled: {job.word}")
 
 
@@ -872,12 +896,14 @@ async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: 
 
 
 async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> tuple[int, bool]:
-    """Every 60 s, and on /retry: resend pickers that Telegram did not take, then add
-    the READY jobs, stopping once Anki proves closed.
+    """Every 60 s, and on /retry: delete prompts left by finished jobs, resend pickers
+    that Telegram did not take, then add the READY jobs, stopping once Anki proves closed.
 
     Returns (READY jobs tried, whether Anki was reachable).
     """
     pipeline: Pipeline = context.bot_data["pipeline"]
+    for job in pipeline.store.jobs_with_stale_prompts():
+        await drop_prompts(context.bot, pipeline.store, job)
     for job in pipeline.store.list([State.ENRICHED]):
         if job.id not in pipeline.busy:
             log.info("job %s: sending the picker again", job.id)
@@ -939,6 +965,7 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if job is None:
         text = f"There is no job #{job_id}."
     elif cancelled:
+        await drop_prompts(context.bot, pipeline.store, job)
         text = f"🚫 Cancelled #{job_id}: {job.word}"
     else:
         text = f"Job #{job_id} ({job.word}) is already {STATE_LABELS[job.state]}."

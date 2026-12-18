@@ -96,7 +96,7 @@ class StaleQuery:
 class FakePipeline:
     def __init__(self, choose_result):
         self.choose_result = choose_result
-        self.store = SimpleNamespace(get=lambda job_id: SimpleNamespace(id=job_id))
+        self.store = SimpleNamespace(open_prompts=lambda job_id: [], get=lambda job_id: SimpleNamespace(id=job_id))
         self.busy = set()
 
     async def choose(self, job, number, batch=None):
@@ -582,7 +582,9 @@ async def test_search_prompt_reply_starts_a_new_search(real_pipeline, picture_se
     assert picture_search[-1] == ("kitchen cupboard", None)  # page 1 of the new search
     job = p2.store.get(job.id)
     assert job.image_query == "kitchen cupboard" and job.image_batch == 1
-    assert "Searched: <i>kitchen cupboard</i>" in bot.calls[1][1][1]
+    assert bot.calls[0][:2] == ("delete_message", (1, prompt_id))  # or Telegram keeps replying to it
+    assert p2.store.open_prompts(job.id) == []
+    assert "Searched: <i>kitchen cupboard</i>" in bot.calls[2][1][1]
 
 
 async def test_reply_to_picker_is_a_search_too(real_pipeline, picture_search):
@@ -845,8 +847,9 @@ async def test_other_word_reply_starts_fresh_numbering(real_pipeline, forvo_fake
     message = reply_message("extrañar", prompt_id, [])
     await on_text(SimpleNamespace(effective_message=message), SimpleNamespace(bot=bot, bot_data={"pipeline": p2}))
     assert forvo_fake == ["extrañar"]
-    assert [t.caption.split(" · ")[0] for t in bot.calls[0][1][1]] == ["1", "2"]
-    text = bot.calls[1][1][1]
+    assert [t.caption.split(" · ")[0] for t in bot.calls[1][1][1]] == ["1", "2"]
+    assert bot.calls[0][:2] == ("delete_message", (1, prompt_id))
+    text = bot.calls[2][1][1]
     assert "🔊 <b>echar de menos</b> → <i>extrañar</i>: ✓ 1 · ex1 🇦🇷" in text
     job = p2.store.get(job.id)
     assert job.audio[0]["word"] == "extrañar" and len(job.audio[0]["batches"]) == 1
@@ -854,8 +857,10 @@ async def test_other_word_reply_starts_fresh_numbering(real_pipeline, forvo_fake
     # A word Forvo does not have: the old one stays.
     sent = []
     bot = FakeBot()
+    await on_other_word(tap(f"aword:{job.id}:0")[0], SimpleNamespace(bot=bot, bot_data={"pipeline": p2}))
+    prompt_id, bot = bot.next_id, FakeBot()
     await on_text(SimpleNamespace(effective_message=reply_message("nada", prompt_id, sent)), SimpleNamespace(bot=bot, bot_data={"pipeline": p2}))
-    assert bot.sent == [("send_message", "No Forvo recording of “nada”.")]
+    assert bot.sent[1:] == [("send_message", "No Forvo recording of “nada”.")]
     assert p2.store.get(job.id).audio[0]["word"] == "extrañar"
 
 

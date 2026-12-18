@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 from telegram import ForceReply
-from telegram.error import NetworkError
+from telegram.error import BadRequest, NetworkError
 
 from anki_bot import bot as bot_mod
 from anki_bot import media
-from anki_bot.bot import on_choice, on_file, on_own, on_text
+from anki_bot.bot import on_choice, on_file, on_own, on_search, on_text, retry_ready
 from anki_bot.pipeline import Pipeline
 from anki_bot.store import JobStore, State
 from test_bot import FakeBot, anyio_backend, enriched_job, real_pipeline, tap  # noqa: F401
@@ -115,9 +115,55 @@ async def test_button_prompt_and_reply_after_restart(real_pipeline, added):  # n
     text.text = "perro"
     await on_text(SimpleNamespace(effective_message=text), context(again))
     assert sent == ["Reply to that message with a GIF, photo or video."]
-    await on_file(message(sent, reply_to=prompt_id), context(again))
+    assert store.open_prompts(job.id) == [prompt_id]  # not answered yet
+    ctx = context(again)
+    await on_file(message(sent, reply_to=prompt_id), ctx)
     assert added == [job.id]
+    assert ("delete_message", prompt_id) in ctx.bot.sent and store.open_prompts(job.id) == []
     store.close()
+
+
+def deleted(ctx):
+    return [args[1] for name, args, _ in ctx.bot.calls if name == "delete_message"]
+
+
+async def test_new_prompt_replaces_the_old_one(real_pipeline):  # noqa: F811
+    p, ctx = real_pipeline, context(real_pipeline)
+    job, other = word(p, "correr = to run", 10, 50), word(p, "saltar = to jump", 11, 51)
+    p.store.add_prompt(90, other.id, "own_picture", 0)
+    p.store.add_prompt(91, job.id, "own_picture", 0)
+    await on_search(tap(f"search:{job.id}")[0], ctx)
+    assert deleted(ctx) == [91]
+    search, = p.store.open_prompts(job.id)
+    await on_own(tap(f"own:{job.id}")[0], ctx)
+    assert deleted(ctx) == [91, search]
+    assert len(p.store.open_prompts(job.id)) == 1 and p.store.open_prompts(other.id) == [90]
+
+
+async def test_choosing_a_picture_deletes_the_prompt(real_pipeline, added):  # noqa: F811
+    p, ctx = real_pipeline, context(real_pipeline)
+    job = word(p, "correr = to run", 10, 50)
+    p.store.add_prompt(91, job.id, "own_picture", 0)
+    await on_choice(tap(f"skip:{job.id}")[0], ctx)
+    assert added == [job.id] and deleted(ctx) == [91]
+
+
+async def test_missed_prompts_are_deleted_later(real_pipeline):  # noqa: F811
+    p = real_pipeline
+    done, waiting = word(p, "correr = to run", 10, 50), word(p, "saltar = to jump", 11, 51)
+    p.store.update(done.id, state=State.ADDED, query_prompt_message_id=92)
+    p.store.add_prompt(91, done.id, "own_picture", 0)
+    p.store.add_prompt(93, waiting.id, "own_picture", 0)
+    await retry_ready(context(p, delete_message=NetworkError("down")))
+    assert p.store.open_prompts(done.id) == [91, 92]  # tried again next time
+    ctx = context(p)
+    await retry_ready(ctx)
+    assert deleted(ctx) == [91, 92] and p.store.open_prompts(waiting.id) == [93]
+
+    # One that Telegram refuses to delete is not tried forever.
+    p.store.add_prompt(94, done.id, "own_picture", 0)
+    await retry_ready(context(p, delete_message=BadRequest("message can't be deleted")))
+    assert p.store.open_prompts(done.id) == []
 
 
 async def test_nothing_waiting_or_still_fetching(real_pipeline, added):  # noqa: F811

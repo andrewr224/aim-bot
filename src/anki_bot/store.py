@@ -375,6 +375,30 @@ class JobStore:
         job = self.get(row["job_id"])
         return (job, row["kind"], row["term"]) if job else None
 
+    def open_prompts(self, job_id: int) -> list[int]:
+        """Message ids of the job's ForceReply prompts still in the chat, of any kind."""
+        rows = self._db.execute(
+            "SELECT message_id FROM prompts WHERE job_id = ? UNION"
+            " SELECT query_prompt_message_id FROM jobs WHERE id = ? AND query_prompt_message_id IS NOT NULL",
+            (job_id, job_id),
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def jobs_with_stale_prompts(self) -> list[Job]:
+        """Jobs past their choice that still have a prompt in the chat."""
+        rows = self._db.execute(
+            "SELECT * FROM jobs WHERE state != ? AND"
+            " (query_prompt_message_id IS NOT NULL OR id IN (SELECT job_id FROM prompts)) ORDER BY id",
+            (State.AWAITING_CHOICE.value,),
+        ).fetchall()
+        return [Job.from_row(r) for r in rows]
+
+    def forget_prompt(self, message_id: int) -> None:
+        self._db.execute("DELETE FROM prompts WHERE message_id = ?", (message_id,))
+        self._db.execute(
+            "UPDATE jobs SET query_prompt_message_id = NULL WHERE query_prompt_message_id = ?", (message_id,)
+        )
+
     # --- speakers (PLAN.md §14.3) ---
 
     def speaker_scores(self, language: str) -> dict[str, int]:

@@ -303,6 +303,7 @@ The picker text also shows the query used: `Searched: cupboard`.
   - Pixabay: `page` (from 1) with `per_page=4`. `totalHits` (at most 500) says how far it goes. A page past the end is a 400 `"page" is out of valid range`, taken as "no more". Checked live on 2026-12-17: `mortadela` (14 results) gave batches of 4, 4, 4 and 2, then no More button. Pixabay matches loosely, so most searches reach the 500 cap.
   - Each provider remembers how many of its results were looked at, so a result that did not fit one batch comes first in the next. A batch asks each provider for at most 2 pages.
 - **🔍 Search for…** (`search:<job>`): the bot sends "What should I search for?" with Telegram's `ForceReply` (`input_field_placeholder` = "e.g. kitchen cupboard"). The text of the user's **reply to that message** becomes the new query, starting from page 1.
+- Every `ForceReply` prompt (this one, §14's and §15.1's) is deleted once it is answered, replaced by a newer prompt, or its word is chosen or cancelled. Otherwise Telegram keeps opening the chat as a reply to it. The retry job deletes any that were missed.
 - **Shortcut:** a text reply to the picker message itself is also taken as a new query.
 - Only replies count. A message that is not a reply to the prompt or the picker is a new word as before, so a search can never swallow a word by accident.
 
