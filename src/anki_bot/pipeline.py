@@ -16,7 +16,7 @@ import logging
 import re
 import secrets
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -26,10 +26,11 @@ from . import audio as au
 from . import forvo, media
 from .anki import AnkiClient, AnkiError, AnkiUnavailable
 from .config import Settings
+from .decks import DeckConfig
 from .images import SearchResult, compress, find_candidates, image_query
 from .parser import slugify
 from .store import UNFINISHED, Job, JobStore, State
-from .translate import DeepLTranslator, TranslationError, translate_entry
+from .translate import PICTURE_LANGUAGE, DeepLTranslator, TranslationError, translate_entry
 
 log = logging.getLogger(__name__)
 
@@ -104,13 +105,15 @@ def search_text(text: str) -> str:
     return _SEARCH_SPECIALS.sub(r"\\\1", text)
 
 
-def duplicate_query(settings: Settings, lookup: str) -> str:
-    """deck:"Spanish" note:"Picture Words" "Word:*alacena*" (PLAN.md §4.4)."""
-    return (
-        f'deck:"{search_text(settings.anki_deck)}" '
-        f'note:"{search_text(settings.anki_note_type)}" '
-        f'"{search_text(settings.field_word)}:*{search_text(lookup)}*"'
-    )
+def duplicate_query(deck: DeckConfig, lookup: str) -> str:
+    """Notes of the deck, of any type, with ``lookup`` as whole words in a word field
+    (PLAN.md §16.6): "cat" finds "the cat" but not "category"."""
+    # Fields hold HTML, where a space may be written &nbsp; and & is always &amp;.
+    words = [re.escape(html.escape(w, quote=False)) for w in lookup.split()]
+    pattern = r"(?:^|\W)" + r"(?:\s|&nbsp;)+".join(words) + r"(?:\W|$)"
+    pattern = pattern.replace('"', '\\"')  # the only character Anki needs escaped after re:
+    fields = " OR ".join(f'"{search_text(name)}:re:{pattern}"' for name in deck.word_fields)
+    return f'deck:"{search_text(deck.deck)}" ({fields})'
 
 
 def plain_text(field_html: str) -> str:
@@ -141,7 +144,7 @@ class Pipeline:
     # --- RECEIVED → ENRICHED ---
 
     async def enrich(self, job: Job) -> Job:
-        """Translate, fetch audio and pictures.
+        """Translate, fetch audio and pictures: whatever the deck's fields need.
 
         Any error marks the job FAILED and is raised again: TranslationError when
         DeepL fails, anything else for an unexpected problem.
@@ -149,9 +152,14 @@ class Pipeline:
         """
         audio_task = asyncio.create_task(self.fetch_audio(job))
         try:
-            translation, source = await translate_entry(job.entry, self.translator)
-            query = image_query(translation, job.entry.terms[0].lookup)
-            result = await self._search(query)
+            # A translation the user gave is kept even if no field takes it.
+            translation, source = job.entry.translation, "you"
+            if job.deck.has("translation"):
+                translation, source = await translate_entry(job.entry, self.translator, job.deck)
+            query, result, warnings = None, SearchResult(candidates=[], problems=[]), []
+            if job.deck.has("picture"):
+                query, warnings = await self._picture_query(job, translation)
+                result = await self._search(query)
             candidates = self._save_candidates(job.id, 0, result)
             audio_terms, audio_warnings = await audio_task
         except Exception as exc:
@@ -173,11 +181,29 @@ class Pipeline:
             image_paging=result.paging,
             seen_urls=[c.url for c in result.candidates],
             image_batch=0,
-            warnings=audio_warnings + picture_warnings(result.problems),
+            warnings=audio_warnings + warnings + picture_warnings(result.problems),
         )
         if not moved:  # cancelled with /cancel while fetching
             self.remove_media(job.id)
         return self.store.get(job.id)
+
+    async def _picture_query(self, job: Job, translation: str | None) -> tuple[str, list[str]]:
+        """(English words to search pictures for, warnings)."""
+        lookup = job.entry.terms[0].lookup
+        if job.deck.language == "en":
+            return lookup, []
+        if job.deck.has("translation") and not job.deck.translate_to.startswith("EN"):
+            entry = replace(job.entry, translation=None)  # what the user gave is not English
+        elif translation:
+            return image_query(translation, lookup), []
+        else:
+            entry = job.entry
+        try:
+            english, _ = await translate_entry(entry, self.translator, job.deck, PICTURE_LANGUAGE)
+        except TranslationError as exc:
+            # No field needs this translation, so it does not fail the job.
+            return lookup, [f"Pictures: searched without a translation ({exc})"]
+        return image_query(english, lookup), []
 
     async def _search(self, query: str, paging: dict | None = None, seen: list[str] = ()) -> SearchResult:
         return await find_candidates(
@@ -205,11 +231,11 @@ class Pipeline:
         Returns (audio state per term, warnings). Never raises: a failed lookup
         only means that term has no recordings to choose from.
         """
-        if not self.settings.forvo_api_key:
+        if not self.settings.forvo_api_key or not job.deck.has("audio"):
             return [], []
-        scores = self.store.speaker_scores(forvo.LANGUAGE)
+        scores = self.store.speaker_scores(job.deck.language)
         results = await asyncio.gather(
-            *(self._start_term(job.id, t.lookup, scores) for t in job.entry.terms)
+            *(self._start_term(job, t.lookup, scores) for t in job.entry.terms)
         )
         terms = [term for term, _, _ in results]
         warnings: list[str] = []
@@ -220,23 +246,23 @@ class Pipeline:
             warnings.append(f"Forvo: {used} of {forvo.DAILY_LIMIT} requests used today")
         return terms, warnings
 
-    async def _start_term(self, job_id: int, word: str, scores: dict[str, int]) -> tuple[dict, list[str], int]:
+    async def _start_term(self, job: Job, word: str, scores: dict[str, int]) -> tuple[dict, list[str], int]:
         """Look ``word`` up and show its first batch. Returns (term, warnings, requests used today)."""
         used = self.store.count_forvo_request()
         try:
-            options = await forvo.find_recordings(self.http, self.settings.forvo_api_key, word)
+            options = await forvo.find_recordings(self.http, self.settings.forvo_api_key, word, job.deck.language)
         except forvo.ForvoError as exc:
-            log.warning("job %s: Forvo for %r: %s", job_id, word, exc)
+            log.warning("job %s: Forvo for %r: %s", job.id, word, exc)
             return au.new_term(word, [], _now(), error=str(exc)), [f"Audio: {exc}"], used
         except Exception as exc:  # never let audio sink the job
-            log.warning("job %s: Forvo for %r: %s", job_id, word, describe(exc))
+            log.warning("job %s: Forvo for %r: %s", job.id, word, describe(exc))
             return au.new_term(word, [], _now(), error="Forvo failed unexpectedly"), ["Audio: Forvo failed unexpectedly"], used
-        term = au.new_term(word, au.rank(options, scores, self.settings.forvo_preferred_country), _now())
-        log.info("job %s: Forvo has %d recording(s) of %r", job_id, len(options), word)
-        term, warnings = await self._download_batch(job_id, term, au.next_batch(term))
+        term = au.new_term(word, au.rank(options, scores, job.deck.forvo_country), _now())
+        log.info("job %s: Forvo has %d recording(s) of %r", job.id, len(options), word)
+        term, warnings = await self._download_batch(job, term, au.next_batch(term))
         return term, warnings, used
 
-    async def _download_batch(self, job_id: int, term: dict, batch: list[dict]) -> tuple[dict, list[str]]:
+    async def _download_batch(self, job: Job, term: dict, batch: list[dict]) -> tuple[dict, list[str]]:
         """Download ``batch`` and return the term with it shown, plus warnings.
 
         A list older than STALE_AFTER, or a link that answers 403/404, is fetched
@@ -247,14 +273,14 @@ class Pipeline:
             return term, []
         refreshed = False
         if _age(term["fetched_at"]) > STALE_AFTER:
-            term, refreshed = await self._refresh(job_id, term), True
+            term, refreshed = await self._refresh(job, term), True
         warnings: list[str] = []
         files: dict[str, str] = {}
         todo = [o["id"] for o in batch]
         for attempt in range(2):
             options = {o["id"]: o for o in term["options"]}
             results = await asyncio.gather(
-                *(self._download_one(job_id, term["word"], options[i]) for i in todo),
+                *(self._download_one(job, term["word"], options[i]) for i in todo),
                 return_exceptions=True,
             )
             expired = []
@@ -262,40 +288,40 @@ class Pipeline:
                 if isinstance(result, forvo.LinkExpired):
                     expired.append(recording_id)
                 elif isinstance(result, BaseException):
-                    log.warning("job %s: Forvo download: %s", job_id, describe(result))
+                    log.warning("job %s: Forvo download: %s", job.id, describe(result))
                 else:
                     files[str(recording_id)] = result
             if not expired or refreshed or attempt == 1:
                 if expired:
-                    log.warning("job %s: %d Forvo link(s) still refused", job_id, len(expired))
+                    log.warning("job %s: %d Forvo link(s) still refused", job.id, len(expired))
                 break
-            term, refreshed, todo = await self._refresh(job_id, term), True, expired
+            term, refreshed, todo = await self._refresh(job, term), True, expired
         shown = [o for o in batch if str(o["id"]) in files]
         if len(shown) < len(batch):
             warnings.append(f"Audio: {len(batch) - len(shown)} recording(s) of “{term['word']}” could not be downloaded")
         return au.add_batch(term, shown, files), warnings
 
-    async def _download_one(self, job_id: int, word: str, option: dict) -> str:
+    async def _download_one(self, job: Job, word: str, option: dict) -> str:
         data = await forvo.download(self.http, option["pathmp3"])
-        name = media_name("forvo", word, job_id, "mp3")
-        self._save(job_id, name, data)
+        name = media_name("forvo", word, job.id, "mp3")
+        self._save(job.id, name, data)
         log.info(
             "job %s: Forvo %r by %s (%s, rate %d), %d bytes",
-            job_id, word, option["username"], option["country"], option["rate"], len(data),
+            job.id, word, option["username"], option["country"], option["rate"], len(data),
         )
         return name
 
-    async def _refresh(self, job_id: int, term: dict) -> dict:
+    async def _refresh(self, job: Job, term: dict) -> dict:
         """Fetch the list again for fresh mp3 links; the ranking stays as it was."""
         self.store.count_forvo_request()
         try:
-            fresh = await forvo.find_recordings(self.http, self.settings.forvo_api_key, term["word"])
+            fresh = await forvo.find_recordings(self.http, self.settings.forvo_api_key, term["word"], job.deck.language)
         except Exception as exc:
-            log.warning("job %s: refreshing Forvo links for %r: %s", job_id, term["word"], describe(exc))
+            log.warning("job %s: refreshing Forvo links for %r: %s", job.id, term["word"], describe(exc))
             return term
         links = {o["id"]: o["pathmp3"] for o in fresh}
         options = [{**o, "pathmp3": links.get(o["id"], o["pathmp3"])} for o in term["options"]]
-        log.info("job %s: Forvo links for %r fetched again", job_id, term["word"])
+        log.info("job %s: Forvo links for %r fetched again", job.id, term["word"])
         return {**term, "options": options, "fetched_at": _now()}
 
     # --- AWAITING_CHOICE: choosing the audio (PLAN.md §14) ---
@@ -306,7 +332,7 @@ class Pipeline:
         Nothing is saved until commit_audio. ``step.new_ids`` is empty when nothing is left.
         """
         term = job.audio[index]
-        new, warnings = await self._download_batch(job.id, term, au.next_batch(term, hidden=hidden))
+        new, warnings = await self._download_batch(job, term, au.next_batch(term, hidden=hidden))
         new_ids = new["batches"][-1] if len(new["batches"]) > len(term["batches"]) else []
         return AudioStep(index, new, new_ids, warnings, new_word=False)
 
@@ -316,7 +342,7 @@ class Pipeline:
         The old word's tracks are dropped once this is committed. If Forvo has nothing
         (or fails), ``new_ids`` is empty and the term stays as it was.
         """
-        term, warnings, _ = await self._start_term(job.id, word, self.store.speaker_scores(forvo.LANGUAGE))
+        term, warnings, _ = await self._start_term(job, word, self.store.speaker_scores(job.deck.language))
         new_ids = term["batches"][0] if term["batches"] else []
         if term["error"] and not warnings:
             warnings = [f"Audio: {term['error']}"]
@@ -514,7 +540,7 @@ class Pipeline:
     # --- duplicates ---
 
     async def find_duplicates(self, job: Job, anki: AnkiClient | None = None) -> list[Match]:
-        """Notes in the deck whose Word contains one of the job's lookup forms.
+        """Notes in the deck whose word field contains one of the job's lookup forms.
 
         Raises AnkiUnavailable if Anki is closed.
         """
@@ -523,16 +549,17 @@ class Pipeline:
                 return await self.find_duplicates(job, own)
         ids: set[int] = set()
         for term in job.entry.terms:
-            ids.update(await anki.find_notes(duplicate_query(self.settings, term.lookup)))
+            ids.update(await anki.find_notes(duplicate_query(job.deck, term.lookup)))
         if not ids:
             return []
         infos = await anki.notes_info(sorted(ids)[:MAX_DUPLICATES_SHOWN])
-        s = self.settings
+
+        def first(info: dict, names: list[str]) -> str:
+            texts = (plain_text(info["fields"].get(name, {}).get("value", "")) for name in names)
+            return next((t for t in texts if t), "")
+
         return [
-            Match(
-                word=plain_text(i["fields"].get(s.field_word, {}).get("value", "")),
-                translation=plain_text(i["fields"].get(s.field_translation, {}).get("value", "")),
-            )
+            Match(word=first(i, job.deck.word_fields), translation=first(i, job.deck.fields_with("translation")))
             for i in infos
         ]
 
@@ -632,7 +659,7 @@ class Pipeline:
                 self.store.update(job.id, state=State.FAILED, error=error)
                 raise AddFailed(error) from exc
             changes = speaker_changes(job)
-            self.store.mark_added(job.id, forvo.LANGUAGE, changes, au.SCORE_CAP)
+            self.store.mark_added(job.id, job.deck.language, changes, au.SCORE_CAP)
             job = self.store.get(job.id)
         log.info("job %s: added note %s for %r", job.id, note_id, job.word)
         if changes:
@@ -653,7 +680,6 @@ class Pipeline:
             log.info("could not remove tag %s from note %s: %s", tag, note_id, exc)
 
     async def _add_note(self, job: Job, anki: AnkiClient, tag: str) -> int:
-        s = self.settings
         folder = self.media_dir(job.id)
         sound_files = [
             await anki.store_media_file(name, (folder / name).read_bytes())
@@ -664,9 +690,9 @@ class Pipeline:
             data = (folder / job.chosen_image).read_bytes()
             picture_file = await anki.store_media_file(job.chosen_image, data)
         return await anki.add_note(
-            s.anki_deck,
-            s.anki_note_type,
-            note_fields(s, job, picture_file, sound_files),
+            job.deck.deck,
+            job.deck.note_type,
+            note_fields(job, picture_file, sound_files),
             allow_duplicate=job.allow_duplicate,
             tags=["telegram-bot", tag],
         )
@@ -735,30 +761,35 @@ def picture_warnings(problems: list[str]) -> list[str]:
     return [f"Pictures: {p}" for p in problems]
 
 
-def note_fields(
-    settings: Settings, job: Job, picture_file: str | None, sound_files: list[str] | None = None
-) -> dict[str, str]:
-    """Anki fields are HTML, so the text is escaped. The last field is never written.
+def note_fields(job: Job, picture_file: str | None, sound_files: list[str] | None = None) -> dict[str, str]:
+    """The note's fields by the deck's roles; a field without a role is never written.
 
-    ``picture_file`` and ``sound_files`` are the names Anki stored the media under.
-    One [sound:] per term; Anki plays them one after another.
+    Anki fields are HTML, so the text is escaped. ``picture_file`` and ``sound_files``
+    are the names Anki stored the media under. One [sound:] per term; Anki plays them
+    one after another.
     """
-    picture = f'<img src="{html.escape(picture_file)}">' if picture_file else ""
     sounds = job.audio_files if sound_files is None else sound_files
+    values = {
+        "word": html.escape(job.word, quote=False),
+        "translation": html.escape(job.translation or "", quote=False),
+        "audio": " ".join(f"[sound:{f}]" for f in sounds),
+        "picture": f'<img src="{html.escape(picture_file)}">' if picture_file else "",
+    }
     return {
-        settings.field_word: html.escape(job.word, quote=False),
-        settings.field_translation: html.escape(job.translation or "", quote=False),
-        settings.field_audio: " ".join(f"[sound:{f}]" for f in sounds),
-        settings.field_picture: picture,
+        name: " ".join(values[role] for role in roles if values[role])
+        for name, roles in job.deck.fields.items()
+        if roles
     }
 
 
 def format_summary(job: Job) -> str:
-    text = (
-        f"✅ Added: {job.word} — {job.translation}"
-        f" · 🔊 {len(job.audio_files)}/{len(job.terms)}"
-        f" · 🖼 {'yes' if job.chosen_image else 'no'}"
-    )
+    text = f"✅ Added: {job.word}"
+    if job.translation and job.deck.has("translation"):
+        text += f" — {job.translation}"
+    if job.deck.has("audio"):
+        text += f" · 🔊 {len(job.audio_files)}/{len(job.terms)}"
+    if job.deck.has("picture"):
+        text += f" · 🖼 {'yes' if job.chosen_image else 'no'}"
     for warning in job.warnings:
         text += f"\n⚠️ {warning}"
     return text

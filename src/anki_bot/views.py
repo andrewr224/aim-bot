@@ -13,6 +13,7 @@ import sqlite3
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from . import audio as au
+from .languages import LANGUAGES
 from .parser import Entry
 from .pipeline import pictures_exhausted
 from .store import Job
@@ -20,15 +21,15 @@ from .store import Job
 Button = InlineKeyboardButton
 MAX_NAME = 14  # characters of a username on a track button
 SPEAKERS_SHOWN = 10  # at each end of /speakers
-LANGUAGE_NAMES = {"es": "Spanish", "pt": "Portuguese", "en": "English"}
 TIER_TITLES = {2: "⭐⭐ Top", 1: "⭐ Liked", 0: "Neutral", -1: "▾ Disliked", -2: "⛔ Hidden"}
 
 
-def format_entry(entry: Entry, translation: str, source: str) -> str:
+def format_entry(entry: Entry, translation: str | None, source: str | None) -> str:
     lines = [f"<b>Word:</b> {html.escape(entry.word)}"]
     for term in entry.terms:
         lines.append(f"• {html.escape(term.original)} → lookup <i>{html.escape(term.lookup)}</i>")
-    lines.append(f"<b>Translation:</b> {html.escape(translation)} <i>({source})</i>")
+    if translation:
+        lines.append(f"<b>Translation:</b> {html.escape(translation)} <i>({source})</i>")
     return "\n".join(lines)
 
 
@@ -60,6 +61,14 @@ def picture_rows(job_id: int, batch: int, n_candidates: int, *, more: bool) -> l
 
 def picker_keyboard(job_id: int, batch: int, n_candidates: int, *, more: bool) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(picture_rows(job_id, batch, n_candidates, more=more))
+
+
+def add_rows(job_id: int) -> list[list[Button]]:
+    """For a deck without pictures, where no picture tap approves the note."""
+    return [[
+        Button("✅ Add", callback_data=f"add:{job_id}"),
+        Button("Cancel", callback_data=f"no:{job_id}"),
+    ]]
 
 
 # --- audio ---
@@ -137,6 +146,8 @@ def choice_message(job: Job) -> tuple[str, InlineKeyboardMarkup]:
         text += f"\n⚠️ {html.escape(warning)}"
     if job.audio:
         text += "\n\n" + "\n".join(audio_line(job, i) for i in range(len(job.audio)))
+    if not job.deck.has("picture"):
+        return text + "\n\nAdd this note?", InlineKeyboardMarkup(audio_rows(job) + add_rows(job.id))
     if job.image_query:
         text += f"\n\nSearched: <i>{html.escape(job.image_query)}</i>"
     has_pictures = bool(job.image_candidates)
@@ -166,7 +177,7 @@ def speakers_view(rows: list[sqlite3.Row]) -> tuple[str, InlineKeyboardMarkup | 
         if len(ranked) > 2 * SPEAKERS_SHOWN:
             shown = ranked[:SPEAKERS_SHOWN] + ranked[-SPEAKERS_SHOWN:]
             hidden_middle = len(ranked) - 2 * SPEAKERS_SHOWN
-        lines.append(f"<b>{LANGUAGE_NAMES.get(language, language)}</b>")
+        lines.append(f"<b>{LANGUAGES[language].name if language in LANGUAGES else language}</b>")
         current = None
         for position, r in enumerate(shown):
             if hidden_middle and position == SPEAKERS_SHOWN:

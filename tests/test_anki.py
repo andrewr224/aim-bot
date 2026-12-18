@@ -5,8 +5,9 @@ import httpx
 import pytest
 import respx
 
-from anki_bot.anki import AnkiClient, AnkiError, AnkiUnavailable, check_setup
+from anki_bot.anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from anki_bot.config import Settings
+from anki_bot.decks import DeckConfig
 
 URL = "http://anki.test:8765"
 pytestmark = pytest.mark.anyio
@@ -79,7 +80,7 @@ async def test_add_note_payload(anki):
 
 
 @respx.mock
-async def test_check_setup_reports_problems(anki):
+async def test_check_deck_reports_problems(anki):
     answers = {
         "deckNames": ["Default"],
         "modelNames": ["Picture Words"],
@@ -91,7 +92,7 @@ async def test_check_setup_reports_problems(anki):
 
     respx.post(URL).mock(side_effect=handler)
     settings = Settings.from_env({"ANKI_DECK": "test"})
-    problems = await check_setup(anki, settings)
+    problems = await check_deck(anki, DeckConfig.from_settings(settings))
     assert problems == [
         "deck 'test' not found in Anki",
         "note type 'Picture Words' lacks fields: Pronunciation",

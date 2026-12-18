@@ -9,8 +9,10 @@ import time
 
 import pytest
 
-from anki_bot.anki import AnkiClient, check_setup
+from anki_bot.anki import AnkiClient, check_deck
 from anki_bot.config import Settings
+from anki_bot.decks import DeckConfig
+from anki_bot.store import Deck
 
 pytestmark = [
     pytest.mark.anyio,
@@ -27,7 +29,7 @@ async def test_text_only_note():
     settings = Settings.from_env()
     async with AnkiClient(settings.anki_connect_url) as anki:
         assert await anki.version() >= 6
-        assert await check_setup(anki, settings) == []
+        assert await check_deck(anki, DeckConfig.from_settings(settings)) == []
 
         word = f"prueba {int(time.time())}"
         note_id = await anki.add_note(
@@ -66,7 +68,7 @@ async def test_note_with_picture(tmp_path):
     pipeline = Pipeline(settings, store, translator=None, http=None)
 
     text = f"la prueba{int(time.time())} = test"
-    job = store.create(0, 0, text, parse_entry(text))
+    job = store.create(0, 0, text, parse_entry(text, "es"), Deck(1, DeckConfig.from_settings(settings), None))
     buf = io.BytesIO()
     Image.new("RGB", (1200, 800), "orange").save(buf, "PNG")
     pipeline.media_dir(job.id).mkdir(parents=True)

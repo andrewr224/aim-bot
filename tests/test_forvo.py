@@ -45,7 +45,7 @@ def test_recordings_keeps_usable_items_in_order():
 
 
 def url_for(word):
-    return forvo.API_URL.format(key=KEY, word=word)
+    return forvo.API_URL.format(key=KEY, word=word, language="es")
 
 
 @respx.mock
@@ -54,7 +54,7 @@ async def test_find_recording_encodes_phrase():
         json={"attributes": {"total": 1}, "items": [item("es", "Spain")]}
     )
     async with httpx.AsyncClient() as client:
-        recs = await find_recordings(client, KEY, "echar de menos")
+        recs = await find_recordings(client, KEY, "echar de menos", "es")
     assert route.called and [r["username"] for r in recs] == ["es"]
 
 
@@ -62,7 +62,7 @@ async def test_find_recording_encodes_phrase():
 async def test_no_results():
     respx.get(url_for("zzz")).respond(json={"attributes": {"total": 0}, "items": []})
     async with httpx.AsyncClient() as client:
-        assert await find_recordings(client, KEY, "zzz") == []
+        assert await find_recordings(client, KEY, "zzz", "es") == []
 
 
 @pytest.mark.parametrize(
@@ -78,7 +78,7 @@ async def test_errors_are_readable_and_hide_the_key(body, message):
     respx.get(url_for("gato")).respond(400, json=body)
     async with httpx.AsyncClient() as client:
         with pytest.raises(ForvoError) as info:
-            await find_recordings(client, KEY, "gato")
+            await find_recordings(client, KEY, "gato", "es")
     assert str(info.value) == message
     assert info.value.__cause__ is None and info.value.__suppress_context__
 
@@ -88,7 +88,7 @@ async def test_unreachable():
     respx.get(url_for("gato")).mock(side_effect=httpx.ConnectError("down"))
     async with httpx.AsyncClient() as client:
         with pytest.raises(ForvoError, match="could not be reached"):
-            await find_recordings(client, KEY, "gato")
+            await find_recordings(client, KEY, "gato", "es")
 
 
 @respx.mock
@@ -111,4 +111,4 @@ async def test_malformed_item_is_a_readable_error():
     respx.get(url_for("gato")).respond(json={"items": [item("x", "Spain", rate="n/a")]})
     async with httpx.AsyncClient() as client:
         with pytest.raises(ForvoError, match="unexpected reply"):
-            await find_recordings(client, KEY, "gato")
+            await find_recordings(client, KEY, "gato", "es")

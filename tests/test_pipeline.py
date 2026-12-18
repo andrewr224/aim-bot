@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import re
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from anki_bot.anki import AnkiError, AnkiUnavailable
 from anki_bot.config import Settings
 from anki_bot.images import Candidate, SearchResult
 from anki_bot.parser import parse_entry
+from deck_helpers import DECK, ENGLISH, SPANISH
 from anki_bot.pipeline import (
     DuplicateFound,
     Match,
@@ -23,7 +25,8 @@ from anki_bot.pipeline import (
     format_summary,
     note_fields,
 )
-from anki_bot.store import JobStore, State
+from anki_bot.decks import DeckConfig
+from anki_bot.store import Deck, JobStore, State
 from anki_bot.translate import TranslationError
 
 ANKI = "http://anki.test:8765"
@@ -48,7 +51,7 @@ class FakeTranslator:
     def __init__(self, fail=False):
         self.fail = fail
 
-    async def translate(self, texts):
+    async def translate(self, texts, source, target):
         if self.fail:
             raise TranslationError("DeepL quota for this month is used up.")
         return [f"the {t.split()[-1]}-en" for t in texts]
@@ -92,7 +95,7 @@ def make_pipeline(settings, monkeypatch):
 
 
 def intake(p, text="la alacena, la despensa"):
-    return p.store.create(1, 10, text, parse_entry(text))
+    return p.store.create(1, 10, text, parse_entry(text, "es"), DECK)
 
 
 def anki_mock(add_result=1234, add_error=None, existing=None, tagged=None):
@@ -244,22 +247,22 @@ async def test_restart_keeps_everything(make_pipeline, settings):
 
 def test_note_fields_escape_html_and_list_sounds(settings, tmp_path):
     store = JobStore(tmp_path / "x.db")
-    job = store.create(1, 2, "el <gato>", parse_entry("el <gato>"))
+    job = store.create(1, 2, "el <gato>", parse_entry("el <gato>", "es"), DECK)
     job = store.update(job.id, translation="cat & dog", audio_files=["a.mp3", "b.mp3"])
-    assert note_fields(settings, job, "pic_gato_1.jpg") == {
+    assert note_fields(job, "pic_gato_1.jpg") == {
         "Word": "el &lt;gato&gt;",
         "Translation": "cat &amp; dog",
         "Pronunciation": "[sound:a.mp3] [sound:b.mp3]",
         "Picture": '<img src="pic_gato_1.jpg">',
     }
-    assert note_fields(settings, job, None)["Picture"] == ""
+    assert note_fields(job, None)["Picture"] == ""
     store.close()
 
 
 def test_summary(tmp_path):
     store = JobStore(tmp_path / "x.db")
     text = "la alacena, la despensa"
-    job = store.create(1, 2, text, parse_entry(text))
+    job = store.create(1, 2, text, parse_entry(text, "es"), DECK)
     job = store.update(
         job.id, translation="cupboard, pantry", chosen_image="p.jpg",
         warnings=["Pictures: Pexafy quota for this month is used up"],
@@ -300,7 +303,7 @@ def forvo_pipeline(tmp_path, monkeypatch):
     expired = set()
     version = {"v": 1}
 
-    async def fake_find(client, key, word):
+    async def fake_find(client, key, word, language):
         asked.append(word)
         if word == "roto":
             raise forvo.ForvoError("Forvo daily request limit reached")
@@ -548,12 +551,13 @@ async def test_add_uploads_audio_and_fills_pronunciation(forvo_pipeline):
 # --- m8: duplicate check ---
 
 
-def test_duplicate_query_escapes_search_specials(settings):
-    assert duplicate_query(settings, "echar de menos") == (
-        'deck:"Spanish" note:"Picture Words" "Word:*echar de menos*"'
+def test_duplicate_query_is_whole_words_in_any_note_type():
+    assert duplicate_query(SPANISH, "echar de menos") == (
+        r'deck:"Spanish" ("Word:re:(?:^|\W)echar(?:\s|&nbsp;)+de(?:\s|&nbsp;)+menos(?:\W|$)")'
     )
-    assert duplicate_query(settings, 'a*b_c"d:e') == (
-        'deck:"Spanish" note:"Picture Words" "Word:*a\\*b\\_c\\"d\\:e*"'
+    two = replace(SPANISH, deck="My_deck", other_word_fields=("Front", "Word"))
+    assert duplicate_query(two, 'a.b"c') == (
+        r'deck:"My\_deck" ("Word:re:(?:^|\W)a\.b\"c(?:\W|$)" OR "Front:re:(?:^|\W)a\.b\"c(?:\W|$)")'
     )
 
 
@@ -569,8 +573,8 @@ async def test_duplicate_before_picker_asks(make_pipeline):
     matches = await p.check_before_picker(job)
     assert matches == [Match("la alacena", "cupboard & shelf")]
     assert [c["params"]["query"] for c in calls if c["action"] == "findNotes"] == [
-        'deck:"Spanish" note:"Picture Words" "Word:*alacena*"',
-        'deck:"Spanish" note:"Picture Words" "Word:*despensa*"',
+        duplicate_query(SPANISH, "alacena"),
+        duplicate_query(SPANISH, "despensa"),
     ]
     assert p.store.get(job.id).state is State.CONFIRM_DUPLICATE
 
@@ -714,8 +718,8 @@ async def test_add_that_timed_out_is_not_added_twice(make_pipeline):
 
 def test_job_tags_differ_across_databases(tmp_path):
     a, b = JobStore(tmp_path / "a.db"), JobStore(tmp_path / "b.db")
-    ja = a.create(1, 2, "gato", parse_entry("gato"))
-    jb = b.create(1, 2, "gato", parse_entry("gato"))
+    ja = a.create(1, 2, "gato", parse_entry("gato", "es"), DECK)
+    jb = b.create(1, 2, "gato", parse_entry("gato", "es"), DECK)
     b.update(jb.id, created_at="2026-12-18T09:00:00+00:00")
     assert ja.id == jb.id
     assert job_tag(ja) != job_tag(b.get(jb.id))
@@ -774,3 +778,81 @@ async def test_unusable_picture_falls_back_to_none(make_pipeline):
     job = p.store.get(job.id)
     assert job.state is State.READY and job.chosen_image is None
     assert job.warnings[-1] == "Pictures: picture 2 could not be used, so none was added"
+
+
+# --- m15: the deck's fields decide what is fetched and filled ---
+
+
+def intake_for(p, deck, text):
+    return p.store.create(1, 10, text, parse_entry(text, deck.language), Deck(1, deck, None))
+
+
+class RecordingTranslator(FakeTranslator):
+    def __init__(self, fail=False):
+        super().__init__(fail)
+        self.calls = []
+
+    async def translate(self, texts, source, target):
+        self.calls.append((texts, source, target))
+        return await super().translate(texts, source, target)
+
+
+@respx.mock
+async def test_deck_with_word_and_audio_only(forvo_pipeline):
+    p = forvo_pipeline
+    p.translator = RecordingTranslator(fail=True)  # must not be needed
+    job = await p.enrich(intake_for(p, ENGLISH, "to miss"))
+    assert (job.state, job.translation, job.image_query, job.image_candidates) == (State.ENRICHED, None, None, [])
+    assert p.translator.calls == [] and p.asked == ["miss"]
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    assert await p.choose(p.store.get(job.id), None)
+    calls = anki_mock(existing={})
+    job = await p.try_add(job.id)
+    note = next(c["params"]["note"] for c in calls if c["action"] == "addNote")
+    assert (note["deckName"], note["modelName"]) == ("British English", "Basic")
+    assert note["fields"] == {"Front": "to miss", "Back": f"[sound:{job.audio_files[0]}]"}
+    assert format_summary(job) == "✅ Added: to miss · 🔊 1/1"
+    assert {r["language"] for r in p.store.speakers()} == {"en"}
+
+
+async def test_no_audio_field_means_no_forvo(forvo_pipeline):
+    deck = replace(SPANISH, fields={"Word": ["word"], "Translation": ["translation"]})
+    job = await forvo_pipeline.enrich(intake_for(forvo_pipeline, deck, "gato"))
+    assert (job.translation, job.audio, forvo_pipeline.asked) == ("gato-en", [], [])
+
+
+@pytest.mark.parametrize("language, fields, target, text, query, targets", [
+    # An English deck searches the word itself, whatever it is translated to.
+    ("en", {"F": ["word"], "B": ["picture"]}, "EN-US", "the cat", "cat", []),
+    ("en", {"F": ["word"], "B": ["picture", "translation"]}, "ES", "the cat", "cat", ["ES"]),
+    # No translation field: translated for the search only, unless the user gave it.
+    ("pt", {"F": ["word"], "B": ["picture"]}, "EN-US", "o gato", "gato-en", ["EN-US"]),
+    ("pt", {"F": ["word"], "B": ["picture"]}, "EN-US", "o gato = cat", "cat", []),
+    # Translated to something other than English: a second request for the search.
+    ("pt", {"F": ["word"], "B": ["picture", "translation"]}, "ES", "o gato = el gato", "gato-en", ["EN-US"]),
+])
+async def test_picture_search_is_in_english(make_pipeline, language, fields, target, text, query, targets):
+    translator = RecordingTranslator()
+    p = make_pipeline(translator)
+    deck = DeckConfig("D", "N", language, fields, translate_to=target)
+    await p.enrich(intake_for(p, deck, text))
+    assert p.searches == [query]
+    assert [(source, t) for _, source, t in translator.calls] == [(language.upper(), t) for t in targets]
+
+
+async def test_failed_search_translation_does_not_fail_the_job(make_pipeline):
+    p = make_pipeline(FakeTranslator(fail=True))
+    deck = DeckConfig("D", "N", "pt", {"F": ["word"], "B": ["picture"]})
+    job = await p.enrich(intake_for(p, deck, "o gato"))
+    assert job.state is State.ENRICHED and p.searches == ["gato"]
+    assert "searched without a translation" in job.warnings[0]
+
+
+def test_fields_with_several_roles_or_none(tmp_path):
+    store = JobStore(tmp_path / "x.db")
+    deck = DeckConfig("D", "N", "en", {"Front": ["word"], "Back": ["audio", "picture"], "Extra": []})
+    job = store.create(1, 2, "cat", parse_entry("cat", "en"), Deck(1, deck, None))
+    job = store.update(job.id, audio_files=["a.mp3"])
+    assert note_fields(job, "p.jpg") == {"Front": "cat", "Back": '[sound:a.mp3] <img src="p.jpg">'}
+    assert note_fields(job, None)["Back"] == "[sound:a.mp3]"
+    store.close()

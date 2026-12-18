@@ -10,6 +10,7 @@ from anki_bot import bot as bot_mod
 from anki_bot.bot import format_entry, guard, on_choice, on_error, picker_keyboard
 from anki_bot.config import Settings
 from anki_bot.parser import parse_entry
+from deck_helpers import DECK
 
 pytestmark = pytest.mark.anyio
 
@@ -39,14 +40,14 @@ async def test_guard_stops_everyone_else(user_id):
 
 
 def test_format_entry_escapes_html():
-    text = format_entry(parse_entry("la <b>casa</b>"), "house & home", "you")
+    text = format_entry(parse_entry("la <b>casa</b>", "es"), "house & home", "you")
     assert "&lt;b&gt;casa&lt;/b&gt;" in text
     assert "house &amp; home <i>(you)</i>" in text
     assert "lookup <i>&lt;b&gt;casa&lt;/b&gt;</i>" in text
 
 
 def test_format_entry_shows_source():
-    assert "cat <i>(DeepL)</i>" in format_entry(parse_entry("gato"), "cat", "DeepL")
+    assert "cat <i>(DeepL)</i>" in format_entry(parse_entry("gato", "es"), "cat", "DeepL")
 
 
 def test_picker_keyboard_numbers_and_skip():
@@ -155,9 +156,9 @@ def test_queue_lists_states_and_errors(tmp_path):
     from anki_bot.store import JobStore, State
 
     store = JobStore(tmp_path / "x.db")
-    a = store.create(1, 2, "el <gato>", parse_entry("el <gato>"))
+    a = store.create(1, 2, "el <gato>", parse_entry("el <gato>", "es"), DECK)
     store.update(a.id, state=State.READY)
-    b = store.create(1, 3, "perro", parse_entry("perro"))
+    b = store.create(1, 3, "perro", parse_entry("perro", "es"), DECK)
     store.update(b.id, state=State.FAILED, error="DeepL failed")
     text = format_queue(store.list([State.READY, State.FAILED]))
     assert text == (
@@ -276,6 +277,7 @@ def real_pipeline(tmp_path):
 
     settings = Settings.from_env({"DATA_DIR": str(tmp_path)})
     store = JobStore(settings.db_path)
+    store.seed_deck(DECK.config)
     p = Pipeline(settings, store, None, http=None)
 
     async def no_duplicates(job):
@@ -289,7 +291,7 @@ def real_pipeline(tmp_path):
 def enriched_job(p, text="gato = cat", pictures=2):
     from anki_bot.store import State
 
-    job = p.store.create(1, 2, text, parse_entry(text))
+    job = p.store.create(1, 2, text, parse_entry(text, "es"), DECK)
     cands = []
     for i in range(1, pictures + 1):
         p._save(job.id, f"cand_{i}", b"jpeg")
@@ -372,7 +374,7 @@ async def test_fetch_error_is_reported(real_pipeline):
     from anki_bot.store import State
 
     p = real_pipeline
-    job = p.store.create(1, 2, "gato = cat", parse_entry("gato = cat"))
+    job = p.store.create(1, 2, "gato = cat", parse_entry("gato = cat", "es"), DECK)
 
     async def broken(job):
         p.store.update(job.id, state=State.FAILED, error="RuntimeError: boom")
@@ -391,8 +393,8 @@ async def test_broken_job_does_not_block_the_queue(real_pipeline):
     from anki_bot.store import State
 
     p = real_pipeline
-    first = p.store.create(1, 2, "uno", parse_entry("uno"))
-    second = p.store.create(1, 3, "dos", parse_entry("dos"))
+    first = p.store.create(1, 2, "uno", parse_entry("uno", "es"), DECK)
+    second = p.store.create(1, 3, "dos", parse_entry("dos", "es"), DECK)
     for j in (first, second):
         p.store.update(j.id, state=State.READY)
 
@@ -664,7 +666,7 @@ def forvo_fake(monkeypatch):
 
     asked = []
 
-    async def find(client, key, word):
+    async def find(client, key, word, language):
         asked.append(word)
         return {"extrañar": recordings("ex", 2, 500), "nada": []}.get(word, recordings(word, 7, 900))
 
@@ -948,3 +950,44 @@ async def test_tap_on_the_ticked_track_changes_nothing(real_pipeline):
     update.callback_query.edit_message_text = no_edit
     await on_track(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
     assert answers == [None]
+
+
+# --- m15: a deck without pictures ---
+
+
+def plain_job(p, text="to miss"):
+    from anki_bot.store import Deck, State
+    from deck_helpers import ENGLISH
+
+    job = p.store.create(1, 2, text, parse_entry(text, "en"), Deck(1, ENGLISH, None))
+    return p.store.update(job.id, state=State.ENRICHED)
+
+
+async def test_deck_without_pictures_asks_add_or_cancel(real_pipeline, monkeypatch):
+    from anki_bot.bot import on_cancel_choice, on_search_reply, process
+    from anki_bot.store import State
+
+    p, bot = real_pipeline, FakeBot()
+    added = []
+
+    async def fake_add(bot, pipeline, job_id, *, tell_if_closed):
+        added.append(job_id)
+
+    monkeypatch.setattr(bot_mod, "add_job", fake_add)
+    job, other = plain_job(p), plain_job(p, "cat")
+    await process(bot, p, job)
+    await process(bot, p, other)
+    name, args, kwargs = bot.calls[0]
+    assert name == "send_message" and "Add this note?" in args[1]
+    assert "Translation" not in args[1] and "picture" not in args[1].lower()
+    assert keyboard_rows(kwargs["reply_markup"]) == [[f"add:{job.id}", f"no:{job.id}"]]
+
+    sent = []
+    await on_search_reply(bot, p, p.store.get(job.id), reply_message("dog", 101, sent))
+    assert sent == ["This deck's notes have no picture."]
+
+    context = SimpleNamespace(bot=bot, bot_data={"pipeline": p})
+    await on_choice(tap(f"add:{job.id}")[0], context)
+    assert p.store.get(job.id).state is State.READY and added == [job.id]
+    await on_cancel_choice(tap(f"no:{other.id}")[0], context)
+    assert p.store.get(other.id).state is State.CANCELLED

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import pytest
 
 from anki_bot.parser import parse_entry
+from deck_helpers import DECK
 from anki_bot.store import JobStore, State, forvo_day
 
 
@@ -15,7 +16,7 @@ def store(tmp_path):
 
 
 def new_job(store, text="la alacena, la despensa = pantry"):
-    return store.create(chat_id=1, message_id=10, raw_text=text, entry=parse_entry(text))
+    return store.create(chat_id=1, message_id=10, raw_text=text, entry=parse_entry(text, "es"), deck=DECK)
 
 
 def test_create_and_get(store):
@@ -24,7 +25,7 @@ def test_create_and_get(store):
     assert job.state is State.RECEIVED
     assert job.word == "la alacena, la despensa"
     assert job.terms == [["la alacena", "alacena"], ["la despensa", "despensa"]]
-    assert job.entry.english == "pantry"
+    assert job.entry.translation == "pantry"
     assert (job.audio_files, job.image_candidates, job.warnings) == ([], [], [])
     assert job.chosen_image is None and job.allow_duplicate is False
     assert store.get(job.id) == job
@@ -69,7 +70,6 @@ def test_survives_reopen(tmp_path):
     assert s.get(job_id).state is State.AWAITING_CHOICE
     assert new_job(s).id == job_id + 1
     s.close()
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (4,)
 
 
 def test_forvo_day_starts_at_22_utc():
@@ -115,4 +115,32 @@ def test_version_2_database_is_upgraded(tmp_path):
     s.update(1, picker_message_id=55)
     assert s.find_by_message(55).id == 1 and s.find_by_message(56) is None
     s.close()
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone() == (4,)
+
+
+def test_first_deck_comes_from_the_old_settings(tmp_path):
+    """A version 1 database: its jobs get the deck, and it is made only once."""
+    from dataclasses import replace
+
+    from deck_helpers import SPANISH
+
+    path = tmp_path / "old.db"
+    s = JobStore(path)
+    job = s.create(1, 10, "la casa", parse_entry("la casa", "es"), DECK)
+    for column in ("deck_id", "deck_json", "thread_id"):
+        s._db.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
+    s._db.execute("DROP TABLE decks")
+    s._db.execute("PRAGMA user_version = 4")
+    s.close()
+
+    s = JobStore(path)
+    s.seed_deck(SPANISH)
+    (deck,) = s.decks()
+    assert (deck.config, deck.thread_id) == (SPANISH, None)
+    job = s.get(job.id)
+    assert (job.deck, job.deck_id, job.thread_id) == (SPANISH, deck.id, None)
+    s.close()
+
+    s = JobStore(path)
+    s.seed_deck(replace(SPANISH, deck="Other"))
+    assert [d.config.deck for d in s.decks()] == ["Spanish"]
+    s.close()

@@ -21,9 +21,8 @@ log = logging.getLogger(__name__)
 
 API_URL = (
     "https://apifree.forvo.com/key/{key}/format/json/action/word-pronunciations"
-    "/word/{word}/language/es/order/rate-desc"
+    "/word/{word}/language/{language}/order/rate-desc"
 )
-LANGUAGE = "es"  # the speaker ratings are kept per language
 DAILY_LIMIT = 500
 WARN_ABOVE = 450
 
@@ -64,9 +63,9 @@ def _error_message(response: httpx.Response) -> str:
     return f"Forvo failed ({response.status_code})"
 
 
-async def find_recordings(client: httpx.AsyncClient, api_key: str, word: str) -> list[dict]:
-    """Every usable recording of ``word``, in Forvo's order (best rated first)."""
-    url = API_URL.format(key=quote(api_key, safe=""), word=quote(word, safe=""))
+async def find_recordings(client: httpx.AsyncClient, api_key: str, word: str, language: str) -> list[dict]:
+    """Every usable recording of ``word`` in ``language``, in Forvo's order (best rated first)."""
+    url = API_URL.format(key=quote(api_key, safe=""), word=quote(word, safe=""), language=language)
     try:
         response = await net.get(client, url)
         return recordings(response.json()["items"])

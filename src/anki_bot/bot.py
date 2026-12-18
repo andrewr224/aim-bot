@@ -39,8 +39,9 @@ from telegram.ext import (
 
 from . import audio as au
 from . import media, net
-from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_setup
+from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
+from .decks import DeckConfig
 from .parser import HELP_TEXT, Entry, ParseError, parse_entry
 from .pipeline import DuplicateFound, Match, Pipeline, format_summary
 from .views import (
@@ -70,7 +71,7 @@ STATE_LABELS = {
     State.RECEIVED: "fetching",
     State.ENRICHED: "fetched, picker not sent",
     State.CONFIRM_DUPLICATE: "waiting for Add anyway / Cancel",
-    State.AWAITING_CHOICE: "waiting for a picture",
+    State.AWAITING_CHOICE: "waiting for your choice",
     State.READY: "waiting for Anki",
     State.CONFIRM_DUPLICATE_READY: "waiting for Add anyway / Cancel",
     State.ADDED: "added",
@@ -155,13 +156,14 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await on_search_reply(context.bot, pipeline, job, message)
             return
     try:
-        entry = parse_entry(message.text)
+        deck = pipeline.store.decks()[0]
+        entry = parse_entry(message.text, deck.config.language)
     except ParseError as exc:
         log.info("message %s: could not parse", message.message_id)
         await message.reply_text(str(exc))
         return
 
-    job = pipeline.store.create(message.chat_id, message.message_id, message.text, entry)
+    job = pipeline.store.create(message.chat_id, message.message_id, message.text, entry, deck)
     log.info("job %s: parsed %r (%d terms)", job.id, entry.word, len(entry.terms))
     await process(context.bot, pipeline, job)
 
@@ -351,6 +353,7 @@ SEARCH_PLACEHOLDER = "e.g. kitchen cupboard"
 WORD_PROMPT = "Which word should I look up on Forvo instead of “{word}”?"
 WORD_PLACEHOLDER = "e.g. extrañar"
 MAX_QUERY_LENGTH = 100
+NO_PICTURES = "This deck's notes have no picture."
 BUSY = "Just a moment, still fetching…"
 
 
@@ -418,6 +421,9 @@ async def on_search_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Messa
     """A reply to the search prompt or to the picker: search for its text."""
     if job.state is not State.AWAITING_CHOICE:
         await message.reply_text(f"{job.word} is already {STATE_LABELS[job.state]}.")
+        return
+    if not job.deck.has("picture"):
+        await message.reply_text(NO_PICTURES)
         return
     words = reply_words(message)
     if not words:
@@ -543,8 +549,13 @@ def job_for_file(pipeline: Pipeline, message: Message) -> tuple[Job | None, str]
             return None, "I can't tell which word this is for. Reply to the word, or to its message with the buttons."
         if job.state is not State.AWAITING_CHOICE:
             return None, f"{job.word} is not waiting for a picture ({STATE_LABELS[job.state]})."
+        if not job.deck.has("picture"):
+            return None, NO_PICTURES
         return job, ""
-    waiting = store.list([State.RECEIVED, State.ENRICHED, State.AWAITING_CHOICE])
+    waiting = [
+        j for j in store.list([State.RECEIVED, State.ENRICHED, State.AWAITING_CHOICE])
+        if j.deck.has("picture")
+    ]
     if len(waiting) > 1:
         return None, "Which word is this for? Reply to its message with the picture."
     if not waiting:
@@ -742,7 +753,7 @@ async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A tap on [1]–[4] or Skip: this is the approval to add the note."""
+    """A tap on [1]–[4], Skip or Add: this is the approval to add the note."""
     query = update.callback_query
     action, job_id, *rest = query.data.split(":")
     pipeline: Pipeline = context.bot_data["pipeline"]
@@ -763,6 +774,19 @@ async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await best_effort(query.answer(), "answer the tap")
     await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
     await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
+
+
+async def on_cancel_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cancel, next to Add in a deck without pictures."""
+    query = update.callback_query
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    cancelled, job = await pipeline.cancel(int(query.data.split(":")[1]))
+    if not cancelled:
+        await already_handled(query)
+        return
+    await best_effort(query.answer(), "answer the tap")
+    await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+    await notify(context.bot, job, f"🚫 Cancelled: {job.word}")
 
 
 # --- duplicate answer: CONFIRM_DUPLICATE(_READY) → ENRICHED / READY / CANCELLED ---
@@ -960,17 +984,17 @@ async def post_init(app: Application) -> None:
     if shutil.which(media.FFMPEG) is None:
         log.warning("ffmpeg is not installed; the user's own GIFs and videos cannot be used")
 
+    decks = app.bot_data["pipeline"].store.decks()
     async with AnkiClient(settings.anki_connect_url) as anki:
         try:
-            problems = await check_setup(anki, settings)
+            for deck in decks:
+                problems = await check_deck(anki, deck.config)
+                for problem in problems:
+                    log.error("Anki setup: %s", problem)
+                if not problems:
+                    log.info("Anki setup OK: deck %r, note type %r", deck.config.deck, deck.config.note_type)
         except AnkiUnavailable:
             log.warning("Anki is not reachable at %s; notes will wait in the queue", settings.anki_connect_url)
-            problems = None
-    if problems:
-        for problem in problems:
-            log.error("Anki setup: %s", problem)
-    elif problems is not None:
-        log.info("Anki setup OK: deck %r, note type %r", settings.anki_deck, settings.anki_note_type)
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -995,6 +1019,7 @@ def build_application(settings: Settings) -> Application:
 
     settings.media_dir.mkdir(parents=True, exist_ok=True)
     store = JobStore(settings.db_path)
+    store.seed_deck(DeckConfig.from_settings(settings))
     http = net.new_client()
 
     app = ApplicationBuilder().token(token).post_init(post_init).post_shutdown(post_shutdown).build()
@@ -1016,7 +1041,8 @@ def build_application(settings: Settings) -> Application:
     )
     # New messages only: editing an old caption must not send its picture again.
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & files, on_file))
-    app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip):\d+"))
+    app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip|add):\d+"))
+    app.add_handler(CallbackQueryHandler(on_cancel_choice, pattern=r"^no:\d+$"))
     app.add_handler(CallbackQueryHandler(on_more, pattern=r"^more:\d+$"))
     app.add_handler(CallbackQueryHandler(on_search, pattern=r"^search:\d+$"))
     app.add_handler(CallbackQueryHandler(on_own, pattern=r"^own:\d+$"))

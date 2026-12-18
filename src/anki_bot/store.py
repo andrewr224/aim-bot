@@ -16,6 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from .decks import DeckConfig
 from .parser import Entry, parse_entry
 
 
@@ -23,7 +24,7 @@ class State(StrEnum):
     RECEIVED = "RECEIVED"  # parsed, nothing fetched yet
     ENRICHED = "ENRICHED"  # translated, pictures on disk, picker not sent yet
     CONFIRM_DUPLICATE = "CONFIRM_DUPLICATE"  # already in Anki; asked before the picker
-    AWAITING_CHOICE = "AWAITING_CHOICE"  # picker sent, waiting for a tap
+    AWAITING_CHOICE = "AWAITING_CHOICE"  # choice message sent, waiting for a tap
     READY = "READY"  # choice made, waiting for Anki
     CONFIRM_DUPLICATE_READY = "CONFIRM_DUPLICATE_READY"  # choice made, then found in Anki; asked
     ADDED = "ADDED"
@@ -63,12 +64,22 @@ CREATE TABLE IF NOT EXISTS jobs (
     picker_message_id     INTEGER,
     query_prompt_message_id INTEGER,
     audio_json            TEXT NOT NULL DEFAULT '[]',
+    deck_id               INTEGER,
+    deck_json             TEXT,
+    thread_id             INTEGER,
     allow_duplicate       INTEGER NOT NULL DEFAULT 0,
     warnings_json         TEXT NOT NULL DEFAULT '[]',
     state                 TEXT NOT NULL,
     error                 TEXT,
     created_at            TEXT NOT NULL,
     updated_at            TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decks (  -- PLAN.md §16.2
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    deck        TEXT NOT NULL UNIQUE,
+    config_json TEXT NOT NULL,
+    thread_id   INTEGER,  -- the deck's topic in the bot chat; NULL = none
+    updated_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state);
 CREATE TABLE IF NOT EXISTS forvo_usage (
@@ -91,8 +102,9 @@ CREATE TABLE IF NOT EXISTS prompts (  -- ForceReply prompts other than the pictu
     kind       TEXT NOT NULL,  -- "audio_word" or "own_picture"
     term       INTEGER NOT NULL
 );
-PRAGMA user_version = 4;
 """
+
+DECKS_VERSION = 5  # user_version once the first deck was made from the old settings
 
 # Columns added after version 2, for databases created before them (PLAN.md §13).
 ADDED_COLUMNS = {
@@ -103,7 +115,19 @@ ADDED_COLUMNS = {
     "picker_message_id": "INTEGER",
     "query_prompt_message_id": "INTEGER",
     "audio_json": "TEXT NOT NULL DEFAULT '[]'",
+    "deck_id": "INTEGER",
+    "deck_json": "TEXT",
+    "thread_id": "INTEGER",
 }
+
+
+@dataclass(frozen=True)
+class Deck:
+    """A managed deck: its settings and its topic."""
+
+    id: int
+    config: DeckConfig
+    thread_id: int | None
 
 
 @dataclass
@@ -128,6 +152,9 @@ class Job:
     # Per term, the recordings, batches shown and the tick (audio.py). Empty for
     # jobs from before m12, and when Forvo is not set up.
     audio: list[dict[str, Any]]
+    deck_id: int | None
+    deck: DeckConfig | None  # the deck's settings when the job was created; None = not chosen yet
+    thread_id: int | None  # the topic the job runs in; None = the general chat
     allow_duplicate: bool
     warnings: list[str]  # shown in the summary, e.g. a failed image provider
     state: State
@@ -137,13 +164,15 @@ class Job:
     entry: Entry = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self.entry = parse_entry(self.raw_text)
+        self.entry = parse_entry(self.raw_text, self.deck.language if self.deck else "es")
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Job:
         values: dict[str, Any] = dict(row)
         for name in JSON_FIELDS:
             values[name] = json.loads(values.pop(f"{name}_json"))
+        deck_json = values.pop("deck_json")
+        values["deck"] = DeckConfig.from_json(deck_json) if deck_json else None
         values["allow_duplicate"] = bool(values["allow_duplicate"])
         values["state"] = State(values["state"])
         return cls(**values)
@@ -164,6 +193,8 @@ def _columns(fields: dict[str, Any]) -> dict[str, Any]:
     for name, value in fields.items():
         if name in JSON_FIELDS:
             out[f"{name}_json"] = json.dumps(value, ensure_ascii=False)
+        elif isinstance(value, DeckConfig):
+            out["deck_json"] = value.to_json()
         elif isinstance(value, State):
             out[name] = value.value
         else:
@@ -192,7 +223,36 @@ class JobStore:
     def close(self) -> None:
         self._db.close()
 
-    def create(self, chat_id: int, message_id: int, raw_text: str, entry: Entry) -> Job:
+    # --- decks (PLAN.md §16.2) ---
+
+    def seed_deck(self, config: DeckConfig) -> None:
+        """Once per database: manage the deck from the old settings, without a topic,
+        and give it the jobs from before there were decks."""
+        if self._db.execute("PRAGMA user_version").fetchone()[0] >= DECKS_VERSION:
+            return
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            deck_id = self._db.execute(
+                "INSERT INTO decks (deck, config_json, updated_at) VALUES (?, ?, ?)",
+                (config.deck, config.to_json(), _now()),
+            ).lastrowid
+            self._db.execute(
+                "UPDATE jobs SET deck_id = ?, deck_json = ? WHERE deck_json IS NULL",
+                (deck_id, config.to_json()),
+            )
+            self._db.execute(f"PRAGMA user_version = {DECKS_VERSION}")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+
+    def decks(self) -> list[Deck]:
+        rows = self._db.execute("SELECT * FROM decks ORDER BY id").fetchall()
+        return [Deck(r["id"], DeckConfig.from_json(r["config_json"]), r["thread_id"]) for r in rows]
+
+    # --- jobs ---
+
+    def create(self, chat_id: int, message_id: int, raw_text: str, entry: Entry, deck: Deck) -> Job:
         now = _now()
         cols = _columns(
             {
@@ -201,6 +261,9 @@ class JobStore:
                 "raw_text": raw_text,
                 "word": entry.word,
                 "terms": [[t.original, t.lookup] for t in entry.terms],
+                "deck_id": deck.id,
+                "deck": deck.config,
+                "thread_id": deck.thread_id,
                 "state": State.RECEIVED,
                 "created_at": now,
                 "updated_at": now,

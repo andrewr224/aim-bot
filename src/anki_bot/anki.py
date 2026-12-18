@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from .config import Settings
+from .decks import DeckConfig
 
 log = logging.getLogger(__name__)
 
@@ -121,28 +121,20 @@ class AnkiClient:
         await self.invoke("deleteNotes", notes=note_ids)
 
 
-async def check_setup(anki: AnkiClient, settings: Settings) -> list[str]:
+async def check_deck(anki: AnkiClient, deck: DeckConfig) -> list[str]:
     """Check deck, note type and field names (§4.5). Returns problems; empty means OK.
 
     Raises AnkiUnavailable if Anki is not running.
     """
     problems: list[str] = []
-    if settings.anki_deck not in await anki.deck_names():
-        problems.append(f"deck {settings.anki_deck!r} not found in Anki")
-    if settings.anki_note_type not in await anki.model_names():
-        problems.append(f"note type {settings.anki_note_type!r} not found in Anki")
+    if deck.deck not in await anki.deck_names():
+        problems.append(f"deck {deck.deck!r} not found in Anki")
+    if deck.note_type not in await anki.model_names():
+        problems.append(f"note type {deck.note_type!r} not found in Anki")
         return problems
 
-    fields = set(await anki.model_field_names(settings.anki_note_type))
-    wanted = [
-        settings.field_word,
-        settings.field_translation,
-        settings.field_audio,
-        settings.field_picture,
-    ]
-    missing = [f for f in wanted if f not in fields]
+    present = set(await anki.model_field_names(deck.note_type))
+    missing = [f for f in deck.fields if f not in present]
     if missing:
-        problems.append(
-            f"note type {settings.anki_note_type!r} lacks fields: {', '.join(missing)}"
-        )
+        problems.append(f"note type {deck.note_type!r} lacks fields: {', '.join(missing)}")
     return problems

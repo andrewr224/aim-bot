@@ -1,4 +1,4 @@
-"""Parse one entry: ``<spanish terms> [= <english>]`` (PLAN.md §3)."""
+"""Parse one entry: ``<terms> [= <translation>]`` (PLAN.md §3)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,12 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-ARTICLES = ("el", "la", "los", "las", "un", "una", "unos", "unas", "lo")
-_ARTICLE_RE = re.compile(rf"^(?:{'|'.join(ARTICLES)})\s+(\S.*)$", re.IGNORECASE)
+from .languages import LANGUAGES
+
+_ARTICLE_RES = {
+    code: re.compile(rf"^(?:{'|'.join(language.articles)})\s+(\S.*)$", re.IGNORECASE)
+    for code, language in LANGUAGES.items()
+}
 
 HELP_TEXT = (
     "Send one Spanish word or phrase per message, optionally with its English:\n"
@@ -30,31 +34,30 @@ class Term:
 
 @dataclass(frozen=True)
 class Entry:
-    word: str  # the Spanish part exactly as typed (trimmed): "la alacena, la despensa"
+    word: str  # the part before "=" exactly as typed (trimmed): "la alacena, la despensa"
     terms: tuple[Term, ...]
-    english: str | None  # user-supplied translation, or None
+    translation: str | None  # user-supplied translation, or None
 
 
-def lookup_form(term: str) -> str:
+def lookup_form(term: str, language: str) -> str:
     """Remove one leading article, but only if more words follow it."""
-    match = _ARTICLE_RE.match(term)
+    match = _ARTICLE_RES[language].match(term)
     return match.group(1).strip() if match else term
 
 
-def parse_entry(text: str) -> Entry:
-    spanish, sep, english = text.partition("=")
-    spanish = spanish.strip()
-    english_text = english.strip() if sep else ""
+def parse_entry(text: str, language: str) -> Entry:
+    word, _, translation = text.partition("=")
+    word = word.strip()
 
     terms = tuple(
-        Term(original=t, lookup=lookup_form(t))
-        for t in (part.strip() for part in spanish.split(","))
+        Term(original=t, lookup=lookup_form(t, language))
+        for t in (part.strip() for part in word.split(","))
         if t
     )
     if not terms:
         raise ParseError("I couldn't find a Spanish word.\n\n" + HELP_TEXT)
 
-    return Entry(word=spanish, terms=terms, english=english_text or None)
+    return Entry(word=word, terms=terms, translation=translation.strip() or None)
 
 
 def slugify(text: str, max_len: int = 40) -> str:
