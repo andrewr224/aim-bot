@@ -98,7 +98,7 @@ def intake(p, text="la alacena, la despensa"):
     return p.store.create(1, 10, text, parse_entry(text, "es"), DECK)
 
 
-def anki_mock(add_result=1234, add_error=None, existing=None, tagged=None):
+def anki_mock(add_result=1234, add_error=None, existing=None, tagged=None, fields=None):
     """AnkiConnect fake.
 
     ``existing`` maps note id → (Word, Translation), found by Word searches.
@@ -110,8 +110,9 @@ def anki_mock(add_result=1234, add_error=None, existing=None, tagged=None):
 
     def handler(request):
         body = json.loads(request.content)
-        calls.append(body)
         action = body["action"]
+        if action not in ("deckNames", "modelNames", "modelFieldNames"):  # the check before each add
+            calls.append(body)
         if action == "addNote" and add_error:
             return httpx.Response(200, json={"result": None, "error": add_error})
         if action == "findNotes" and body["params"]["query"].startswith("tag:"):
@@ -126,6 +127,12 @@ def anki_mock(add_result=1234, add_error=None, existing=None, tagged=None):
                 }}
                 for i in body["params"]["notes"]
             ]
+        elif action == "deckNames":
+            result = ["Spanish", "British English"]
+        elif action == "modelNames":
+            result = ["Picture Words", "Basic"]
+        elif action == "modelFieldNames":
+            result = fields or ["Word", "Translation", "Pronunciation", "Picture", "Front", "Back"]
         elif action == "storeMediaFile":
             result = body["params"]["filename"]
         elif action == "removeTags":
@@ -856,3 +863,16 @@ def test_fields_with_several_roles_or_none(tmp_path):
     assert note_fields(job, "p.jpg") == {"Front": "cat", "Back": '[sound:a.mp3] <img src="p.jpg">'}
     assert note_fields(job, None)["Back"] == "[sound:a.mp3]"
     store.close()
+
+
+@respx.mock
+async def test_renamed_field_stops_the_add(make_pipeline):
+    """Anki would drop the field's content without an error."""
+    p = make_pipeline()
+    job = await p.enrich(intake(p))
+    p.store.update(job.id, state=State.READY)
+    calls = anki_mock(existing={}, fields=["Word", "Translation", "Sound", "Picture"])
+    with pytest.raises(AnkiError, match="lacks fields: Pronunciation.*/setup"):
+        await p.try_add(job.id)
+    assert p.store.get(job.id).state is State.FAILED
+    assert "addNote" not in [c["action"] for c in calls]

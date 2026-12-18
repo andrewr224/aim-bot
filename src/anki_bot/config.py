@@ -24,11 +24,13 @@ class Settings:
     allowed_user_id: int | None
     deepl_api_key: str | None
     forvo_api_key: str | None
-    forvo_preferred_country: str
     pexafy_api_key: str | None
     pixabay_api_key: str | None
     anki_connect_url: str
-    anki_deck: str
+    # Version 1 kept its one deck here. Read once, to make the first deck (store.seed_deck);
+    # since then /setup is the place for deck settings. None = no such deck.
+    anki_deck: str | None
+    forvo_preferred_country: str
     anki_note_type: str
     field_word: str
     field_translation: str
@@ -84,7 +86,7 @@ class Settings:
             pexafy_api_key=opt("PEXAFY_API_KEY"),
             pixabay_api_key=opt("PIXABAY_API_KEY"),
             anki_connect_url=get("ANKI_CONNECT_URL", "http://127.0.0.1:8765"),
-            anki_deck=get("ANKI_DECK", "Spanish"),
+            anki_deck=opt("ANKI_DECK"),
             anki_note_type=get("ANKI_NOTE_TYPE", "Picture Words"),
             field_word=get("FIELD_WORD", "Word"),
             field_translation=get("FIELD_TRANSLATION", "Translation"),

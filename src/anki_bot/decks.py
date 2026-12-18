@@ -51,8 +51,10 @@ class DeckConfig:
         return cls(**values)
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> DeckConfig:
+    def from_settings(cls, settings: Settings) -> DeckConfig | None:
         """The single deck of version 1, from the old ANKI_* and FIELD_* variables."""
+        if settings.anki_deck is None:
+            return None
         fields: dict[str, list[str]] = {}
         for role in ROLES:
             fields.setdefault(getattr(settings, f"field_{role}"), []).append(role)

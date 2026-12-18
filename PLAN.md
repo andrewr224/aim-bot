@@ -525,7 +525,7 @@ The Tenor API closed on 2026-06-30, and KLIPY is one of its replacements. `KLIPY
 
 ## 16. Version 2: several decks (milestones 15–18)
 
-Milestones 1–13 and 15 are done; milestone 14 (§15.3) is parked. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
+Milestones 1–13, 15 and 16 are done; milestone 14 (§15.3) is parked. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
 
 ### 16.1 What the user's Anki looks like today (checked 2026-12-17)
 
@@ -650,7 +650,7 @@ Changing the note type in **Edit** starts the fields again.
     - Change the pipeline so the field roles decide what is fetched and filled: skip Forvo, pictures or DeepL when no field needs them.
     - Add the plain Add/Cancel step for decks without pictures, and the per-language articles.
     - Nothing changes for the user yet. The existing tests are rewritten around `DeckConfig`.
-16. **`/setup` and deck topics**, as in §16.3–16.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §16.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
+16. **`/setup` and deck topics** (done 2026-12-18; also sends every job message to its own topic), as in §16.3–16.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §16.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
 17. **Several decks, one topic each**, as in §16.5:
     - topic → deck;
     - the "which deck?" question in the Inbox, and moving the word to the chosen topic;

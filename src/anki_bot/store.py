@@ -79,8 +79,10 @@ CREATE TABLE IF NOT EXISTS decks (  -- PLAN.md §16.2
     deck        TEXT NOT NULL UNIQUE,
     config_json TEXT NOT NULL,
     thread_id   INTEGER,  -- the deck's topic in the bot chat; NULL = none
+    summary_message_id INTEGER,  -- the pinned settings in that topic
     updated_at  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state);
 CREATE TABLE IF NOT EXISTS forvo_usage (
     day      TEXT PRIMARY KEY,  -- Forvo's day, which starts at 22:00 UTC
@@ -128,6 +130,7 @@ class Deck:
     id: int
     config: DeckConfig
     thread_id: int | None
+    summary_message_id: int | None = None  # the pinned settings in the topic
 
 
 @dataclass
@@ -219,27 +222,28 @@ class JobStore:
         for name, kind in ADDED_COLUMNS.items():
             if name not in have:
                 self._db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
+        deck_columns = {row[1] for row in self._db.execute("PRAGMA table_info(decks)")}
+        if deck_columns and "summary_message_id" not in deck_columns:
+            self._db.execute("ALTER TABLE decks ADD COLUMN summary_message_id INTEGER")
 
     def close(self) -> None:
         self._db.close()
 
     # --- decks (PLAN.md §16.2) ---
 
-    def seed_deck(self, config: DeckConfig) -> None:
-        """Once per database: manage the deck from the old settings, without a topic,
-        and give it the jobs from before there were decks."""
+    def seed_deck(self, config: DeckConfig | None) -> None:
+        """Once per database: manage the deck from the old settings (if any), without a
+        topic, and give it the jobs from before there were decks."""
         if self._db.execute("PRAGMA user_version").fetchone()[0] >= DECKS_VERSION:
             return
         self._db.execute("BEGIN IMMEDIATE")
         try:
-            deck_id = self._db.execute(
-                "INSERT INTO decks (deck, config_json, updated_at) VALUES (?, ?, ?)",
-                (config.deck, config.to_json(), _now()),
-            ).lastrowid
-            self._db.execute(
-                "UPDATE jobs SET deck_id = ?, deck_json = ? WHERE deck_json IS NULL",
-                (deck_id, config.to_json()),
-            )
+            if config is not None:
+                deck_id = self.add_deck(config, None)
+                self._db.execute(
+                    "UPDATE jobs SET deck_id = ?, deck_json = ? WHERE deck_json IS NULL",
+                    (deck_id, config.to_json()),
+                )
             self._db.execute(f"PRAGMA user_version = {DECKS_VERSION}")
         except BaseException:
             self._db.execute("ROLLBACK")
@@ -248,11 +252,63 @@ class JobStore:
 
     def decks(self) -> list[Deck]:
         rows = self._db.execute("SELECT * FROM decks ORDER BY id").fetchall()
-        return [Deck(r["id"], DeckConfig.from_json(r["config_json"]), r["thread_id"]) for r in rows]
+        return [self._deck(r) for r in rows]
+
+    @staticmethod
+    def _deck(row: sqlite3.Row) -> Deck:
+        return Deck(
+            row["id"], DeckConfig.from_json(row["config_json"]), row["thread_id"], row["summary_message_id"]
+        )
+
+    def deck(self, deck_id: int) -> Deck | None:
+        row = self._db.execute("SELECT * FROM decks WHERE id = ?", (deck_id,)).fetchone()
+        return self._deck(row) if row else None
+
+    def deck_by_thread(self, thread_id: int | None) -> Deck | None:
+        """The deck whose topic this is. None for the Inbox and outside topics."""
+        row = self._db.execute("SELECT * FROM decks WHERE thread_id = ?", (thread_id,)).fetchone()
+        return self._deck(row) if row else None
+
+    def add_deck(self, config: DeckConfig, thread_id: int | None) -> int:
+        return self._db.execute(
+            "INSERT INTO decks (deck, config_json, thread_id, updated_at) VALUES (?, ?, ?, ?)",
+            (config.deck, config.to_json(), thread_id, _now()),
+        ).lastrowid
+
+    def update_deck(self, deck_id: int, config: DeckConfig, thread_id: int | None) -> None:
+        """New settings. Jobs already created keep their own copy of the old ones."""
+        self._db.execute(
+            "UPDATE decks SET config_json = ?, thread_id = ?, updated_at = ? WHERE id = ?",
+            (config.to_json(), thread_id, _now(), deck_id),
+        )
+
+    def set_deck_summary(self, deck_id: int, message_id: int) -> None:
+        self._db.execute("UPDATE decks SET summary_message_id = ? WHERE id = ?", (message_id, deck_id))
+
+    def remove_deck(self, deck_id: int) -> None:
+        self._db.execute("DELETE FROM decks WHERE id = ?", (deck_id,))
+
+    def move_jobs(self, deck_id: int, from_thread: int | None, to_thread: int | None) -> None:
+        self._db.execute(
+            "UPDATE jobs SET thread_id = ? WHERE deck_id = ? AND thread_id IS ?",
+            (to_thread, deck_id, from_thread),
+        )
+
+    # --- single values ---
+
+    def get_value(self, key: str) -> str | None:
+        row = self._db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_value(self, key: str, value: str) -> None:
+        self._db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)", (key, value))
 
     # --- jobs ---
 
-    def create(self, chat_id: int, message_id: int, raw_text: str, entry: Entry, deck: Deck) -> Job:
+    def create(
+        self, chat_id: int, message_id: int, raw_text: str, entry: Entry, deck: Deck, thread_id: int | None = None
+    ) -> Job:
+        """``thread_id`` is the topic the word was sent in; the bot answers there."""
         now = _now()
         cols = _columns(
             {
@@ -263,7 +319,7 @@ class JobStore:
                 "terms": [[t.original, t.lookup] for t in entry.terms],
                 "deck_id": deck.id,
                 "deck": deck.config,
-                "thread_id": deck.thread_id,
+                "thread_id": thread_id,
                 "state": State.RECEIVED,
                 "created_at": now,
                 "updated_at": now,

@@ -24,7 +24,7 @@ import httpx
 
 from . import audio as au
 from . import forvo, media
-from .anki import AnkiClient, AnkiError, AnkiUnavailable
+from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import DeckConfig
 from .images import SearchResult, compress, find_candidates, image_query
@@ -633,6 +633,11 @@ class Pipeline:
                         note_id = earlier[0]
                         log.info("job %s: note %s was already added; its reply was lost", job.id, note_id)
                     else:
+                        # Anki ignores a field it does not know, so a renamed one would
+                        # lose its content without an error.
+                        problems = await check_deck(anki, job.deck)
+                        if problems:
+                            raise AnkiError(f"{'; '.join(problems)}. Check the deck with /setup, then send the word again")
                         # Checked again here: the check at intake is skipped while Anki is
                         # closed, and a note with the same word may have been added since.
                         if not job.allow_duplicate:

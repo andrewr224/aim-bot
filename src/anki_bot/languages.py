@@ -35,3 +35,13 @@ LANGUAGES = {
         ),
     )
 }
+
+# DeepL target languages to choose from, with the names /setup shows.
+TARGETS = (
+    ("EN-US", "English (American)"),
+    ("EN-GB", "English (British)"),
+    ("ES", "Spanish"),
+    ("ES-419", "Spanish (Latin American)"),
+    ("PT-BR", "Portuguese (Brazilian)"),
+    ("PT-PT", "Portuguese (European)"),
+)

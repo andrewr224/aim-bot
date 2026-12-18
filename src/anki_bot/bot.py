@@ -9,7 +9,6 @@ from __future__ import annotations
 import html
 import logging
 import shutil
-from collections.abc import Awaitable
 from dataclasses import replace
 
 from telegram import (
@@ -52,7 +51,9 @@ from .views import (
     speakers_view,
     term_label,
 )
-from .store import UNFINISHED, Job, JobStore, State
+from .setup import cmd_setup, on_setup
+from .store import UNFINISHED, Deck, Job, JobStore, State
+from .topics import best_effort, inbox_thread, replied_message, topic_name
 from .translate import DeepLTranslator, TranslationError
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ RETRY_INTERVAL = 60  # seconds, PLAN §5
 
 COMMANDS = [
     BotCommand("help", "How to send a word"),
+    BotCommand("setup", "Choose decks and what their cards get"),
     BotCommand("queue", "Jobs that are not finished"),
     BotCommand("retry", "Add the waiting notes now"),
     BotCommand("cancel", "Cancel a job: /cancel <id>"),
@@ -106,10 +108,17 @@ def reply_to(job: Job) -> ReplyParameters:
     return ReplyParameters(job.message_id, allow_sending_without_reply=True)
 
 
+def place(job: Job) -> dict:
+    """Where a job's messages go: its topic, as a reply to the user's message."""
+    return {"message_thread_id": job.thread_id, "reply_parameters": reply_to(job)}
+
+
 async def guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Runs before every other handler. Silently drops updates from anyone else."""
     settings: Settings = context.bot_data["settings"]
     user = update.effective_user
+    if user is not None and user.id == context.bot.id:
+        raise ApplicationHandlerStop  # Telegram's notice of a topic or pin the bot made itself
     if user is None or user.id != settings.allowed_user_id:
         log.warning(
             "ignored update from user %s (@%s)",
@@ -141,7 +150,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await cmd_unknown(update, context)
         return
     pipeline: Pipeline = context.bot_data["pipeline"]
-    replied = message.reply_to_message
+    replied = replied_message(message)
     if replied is not None:
         prompt = pipeline.store.find_prompt(replied.message_id)
         if prompt is not None:
@@ -155,24 +164,45 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if job is not None:
             await on_search_reply(context.bot, pipeline, job, message)
             return
+    deck, problem = deck_for_word(pipeline, message, context.bot.username)
+    if deck is None:
+        await message.reply_text(problem)
+        return
     try:
-        deck = pipeline.store.decks()[0]
         entry = parse_entry(message.text, deck.config.language)
     except ParseError as exc:
         log.info("message %s: could not parse", message.message_id)
         await message.reply_text(str(exc))
         return
 
-    job = pipeline.store.create(message.chat_id, message.message_id, message.text, entry, deck)
+    job = pipeline.store.create(message.chat_id, message.message_id, message.text, entry, deck, message.message_thread_id)
     log.info("job %s: parsed %r (%d terms)", job.id, entry.word, len(entry.terms))
     await process(context.bot, pipeline, job)
+
+
+def deck_for_word(pipeline: Pipeline, message: Message, username: str) -> tuple[Deck | None, str]:
+    """(the deck a new word is for, or None; what to tell the user if None)."""
+    store = pipeline.store
+    deck = store.deck_by_thread(message.message_thread_id)
+    if deck is not None:
+        return deck, ""
+    decks = store.decks()
+    if not decks:
+        return None, "No deck is set up yet. Run /setup first."
+    if len(decks) == 1 and decks[0].thread_id is None:
+        return decks[0], ""  # the deck from version 1, before it gets its topic
+    lines = [
+        f"{topic_name(d.config)}: " + (f"https://t.me/{username}/{d.thread_id}" if d.thread_id else "no topic yet, see /setup")
+        for d in decks
+    ]
+    return None, "Send the word in the topic of its deck:\n" + "\n".join(lines)
 
 
 async def notify(bot: Bot, job: Job, text: str, **kwargs) -> bool:
     """Reply to the job's message. A Telegram failure is logged, not raised, so a
     lost reply never stops the work around it. Returns whether it was sent."""
     try:
-        await bot.send_message(job.chat_id, text, reply_parameters=reply_to(job), **kwargs)
+        await bot.send_message(job.chat_id, text, **place(job), **kwargs)
     except TelegramError as exc:
         log.warning("job %s: could not send a reply: %s", job.id, exc)
         return False
@@ -258,7 +288,7 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
     shown = replace(job, audio=terms, image_candidates=candidates, warnings=warnings)
     text, markup = choice_message(shown)
     picker = await bot.send_message(
-        job.chat_id, text, parse_mode="HTML", reply_markup=markup, reply_parameters=reply_to(job)
+        job.chat_id, text, parse_mode="HTML", reply_markup=markup, **place(job)
     )
     pipeline.store.transition(
         job.id, State.ENRICHED, State.AWAITING_CHOICE,
@@ -273,10 +303,10 @@ async def send_album(bot: Bot, job: Job, candidates: list[dict], data: list[byte
         for i, (c, d) in enumerate(zip(candidates, data, strict=True), start=1)
     ]
     if len(photos) > 1:
-        await bot.send_media_group(job.chat_id, photos, reply_parameters=reply_to(job))
+        await bot.send_media_group(job.chat_id, photos, **place(job))
     elif photos:
         await bot.send_photo(
-            job.chat_id, photos[0].media, caption=photos[0].caption, reply_parameters=reply_to(job)
+            job.chat_id, photos[0].media, caption=photos[0].caption, **place(job)
         )
 
 
@@ -300,12 +330,12 @@ async def send_audio_album(
             )
         )
     if len(tracks) > 1:
-        messages = await bot.send_media_group(job.chat_id, tracks, reply_parameters=reply_to(job))
+        messages = await bot.send_media_group(job.chat_id, tracks, **place(job))
         return [m.message_id for m in messages]
     t = tracks[0]
     message = await bot.send_audio(
         job.chat_id, t.media, caption=t.caption, title=t.title, performer=t.performer,
-        filename=t.media.filename, reply_parameters=reply_to(job),
+        filename=t.media.filename, **place(job),
     )
     return [message.message_id]
 
@@ -317,7 +347,7 @@ async def replace_choice(bot: Bot, pipeline: Pipeline, job: Job) -> None:
     old = job.picker_message_id
     try:
         message = await bot.send_message(
-            job.chat_id, text, parse_mode="HTML", reply_markup=markup, reply_parameters=reply_to(job)
+            job.chat_id, text, parse_mode="HTML", reply_markup=markup, **place(job)
         )
     except TelegramError as exc:
         log.warning("job %s: could not send the choice message again: %s", job.id, exc)
@@ -387,6 +417,7 @@ async def ask_for_text(
             job.chat_id,
             prompt,
             reply_markup=ForceReply(input_field_placeholder=placeholder),
+            message_thread_id=job.thread_id,
             reply_parameters=ReplyParameters(
                 job.picker_message_id or job.message_id, allow_sending_without_reply=True
             ),
@@ -480,7 +511,7 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
     try:
         await send_album(bot, job, batch.candidates, pipeline.candidate_data_of(job.id, batch.candidates))
         picker = await bot.send_message(
-            job.chat_id, text, parse_mode="HTML", reply_markup=markup, reply_parameters=reply_to(job)
+            job.chat_id, text, parse_mode="HTML", reply_markup=markup, **place(job)
         )
     except TelegramError as exc:
         log.warning("job %s: could not send the new pictures: %s", job.id, exc)
@@ -538,7 +569,7 @@ def job_for_file(pipeline: Pipeline, message: Message) -> tuple[Job | None, str]
     A reply names its word. Otherwise the file is used only if one word could be meant.
     """
     store = pipeline.store
-    replied = message.reply_to_message
+    replied = replied_message(message)
     if replied is not None:
         prompt = store.find_prompt(replied.message_id)
         job = (
@@ -814,14 +845,6 @@ async def on_duplicate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
 
 
-async def best_effort(call: Awaitable, what: str) -> None:
-    """Await a cosmetic Telegram call; log a refusal in one line instead of failing."""
-    try:
-        await call
-    except TelegramError as exc:
-        log.warning("could not %s: %s", what, exc)
-
-
 async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: bool) -> bool:
     """Try to add a READY job and reply with the outcome. Returns False if Anki is closed."""
     try:
@@ -984,14 +1007,23 @@ async def post_init(app: Application) -> None:
     if shutil.which(media.FFMPEG) is None:
         log.warning("ffmpeg is not installed; the user's own GIFs and videos cannot be used")
 
-    decks = app.bot_data["pipeline"].store.decks()
+    store: JobStore = app.bot_data["pipeline"].store
+    decks = store.decks()
+    if not decks:
+        log.warning("no deck is set up; run /setup in Telegram")
     async with AnkiClient(settings.anki_connect_url) as anki:
         try:
             for deck in decks:
                 problems = await check_deck(anki, deck.config)
                 for problem in problems:
                     log.error("Anki setup: %s", problem)
-                if not problems:
+                if problems:
+                    text = f"⚠️ {topic_name(deck.config)} has a problem: {'; '.join(problems)}. Check it with /setup."
+                    await best_effort(
+                        app.bot.send_message(settings.allowed_user_id, text, message_thread_id=inbox_thread(store)),
+                        "report a deck problem",
+                    )
+                else:
                     log.info("Anki setup OK: deck %r, note type %r", deck.config.deck, deck.config.note_type)
         except AnkiUnavailable:
             log.warning("Anki is not reachable at %s; notes will wait in the queue", settings.anki_connect_url)
@@ -1029,6 +1061,7 @@ def build_application(settings: Settings) -> Application:
 
     app.add_handler(TypeHandler(Update, guard), group=-1)
     app.add_handler(CommandHandler(["start", "help"], cmd_help))
+    app.add_handler(CommandHandler("setup", cmd_setup))
     app.add_handler(CommandHandler("queue", cmd_queue))
     app.add_handler(CommandHandler("retry", cmd_retry))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
@@ -1051,6 +1084,7 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CallbackQueryHandler(on_no_audio, pattern=r"^anone:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_other_word, pattern=r"^aword:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_speaker_button, pattern=r"^spk:[pbr]:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_setup, pattern=r"^set:"))
     app.add_handler(CallbackQueryHandler(on_noop, pattern=r"^noop$"))
     app.add_handler(CallbackQueryHandler(on_duplicate, pattern=r"^dup_(yes|no):\d+$"))
     app.add_error_handler(on_error)

@@ -1,9 +1,10 @@
-# Spanish → Anki Telegram bot
+# Words → Anki Telegram bot
 
-A private Telegram bot that turns a Spanish word into an Anki note. Send it a
-word, and it:
+A private Telegram bot that turns a word into an Anki note. It can fill several
+decks in Spanish, Portuguese and English, each with its own topic in the chat.
+Send a word in a deck's topic, and the bot does what that deck's cards need:
 
-1. translates it to English with DeepL, unless you gave the English yourself;
+1. translates it with DeepL, unless you gave the translation yourself;
 2. sends up to three Forvo recordings per term to listen to; tap the one you
    want (the first is ticked already), or **🔄 More audio**, **🚫 No audio**
    or **🔍 Other word…**. The bot learns which speakers you like from your
@@ -12,15 +13,33 @@ word, and it:
    fits, **🔄 More pictures** shows the next ones, and **🔍 Search for…** (or
    a reply to the picker) searches for your own words. You can also send your
    own GIF, photo or video (see below);
-4. adds the note to Anki once you tap a picture or **Skip**.
+4. adds the note to Anki once you tap a picture or **Skip** (or **Add**, for a
+   deck without pictures).
 
 If the word is already in the deck, it asks **Add anyway** / **Cancel** first.
 If Anki is closed, the note waits in a queue and is added within a minute of
 Anki opening.
 
+## Decks
+
+`/setup` adds, changes and removes decks. Anki must be open. For each deck you
+choose:
+
+- the **note type** new notes get (any note type in Anki);
+- the **language** of its words;
+- what goes in each **field**: the word, translation, audio, picture, several of
+  them, or nothing. What no field needs is not looked up;
+- the language to **translate to** and the **speakers** to prefer, if the fields
+  need them.
+
+Saving creates the deck's topic and pins the settings there. The first time, it
+also creates an **📥 Inbox** for messages about the bot itself. Open a deck's
+topic before typing: text typed in Telegram's "All" view lands in a topic that
+Telegram picks. Removing a deck deletes its topic, never anything in Anki.
+
 ## Sending words
 
-One entry per message: `<spanish terms> [= <english>]`.
+One entry per message: `<terms> [= <translation>]`.
 
 ```
 gato
@@ -29,8 +48,8 @@ la alacena, la despensa = pantry
 echar de menos
 ```
 
-Commas separate terms; each gets its own pronunciation. A leading article is
-kept in the note but ignored for lookups.
+Commas separate terms; each gets its own pronunciation. A leading article
+(or the `to` of an English verb) is kept in the note but ignored for lookups.
 
 ## Your own GIFs and pictures
 
@@ -47,6 +66,7 @@ seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.
 | Command | What it does |
 |---|---|
 | `/help` | Input format and commands |
+| `/setup` | Add, change and remove decks. In a deck's topic, it opens that deck |
 | `/queue` | Jobs that are not added or cancelled yet, with their state and id |
 | `/retry` | Try the notes that are waiting for Anki now, instead of within the next minute |
 | `/cancel <id>` | Cancel a job (also clears a failed one from `/queue`) |
@@ -59,9 +79,8 @@ in a container on the same PC as Anki and reaches AnkiConnect through the host
 network. It opens no ports: it polls Telegram.
 
 1. **AnkiConnect.** In Anki: *Tools → Add-ons → Get Add-ons…*, enter
-   `2055492159`, then restart Anki. The deck (`Spanish` by default) and the
-   note type (`Picture Words`, with the fields `Word`, `Translation`,
-   `Pronunciation`, `Picture`) must already exist.
+   `2055492159`, then restart Anki. The decks and note types you want to use
+   must already exist.
 2. **Telegram bot.** Create one with [@BotFather](https://t.me/BotFather) and
    keep its token. Get your own numeric user ID, for example from
    [@userinfobot](https://t.me/userinfobot). The bot ignores everyone else.
@@ -85,8 +104,9 @@ network. It opens no ports: it polls Telegram.
    podman run --rm --network=host --env-file .env -e DATA_DIR=/data \
      -v anki-bot-data:/data anki-bot
    ```
-   The log should say `Anki setup OK` (or that Anki is not reachable, if it is
-   closed). Send the bot a word to check.
+   Send the bot `/setup` to add your first deck, then a word in its topic. The
+   bot turns on topics in its chat by itself; if it cannot, it tells you how to
+   do it in @BotFather.
 7. **Run it as a service.**
    ```sh
    mkdir -p ~/.config/containers/systemd
@@ -127,6 +147,10 @@ network. It opens no ports: it polls Telegram.
   more than 24 hours they are lost; send them again.
 - **Forvo limit.** Each term uses one of the 500 daily requests. The summary
   warns past 450; the count resets at 22:00 UTC.
-- **Duplicates.** A word counts as already present if a note's `Word` field in
-  the deck contains it, so `gato` also matches `gatopardo`. The bot only asks;
-  it never blocks.
+- **Duplicates.** A word counts as already present if a note in the deck has it
+  as a whole word in its word field, so `gato` matches `el gato` but not
+  `gatopardo`. The bot only asks; it never blocks.
+- **Upgrading from the single-deck version.** The old `ANKI_DECK`,
+  `ANKI_NOTE_TYPE`, `FIELD_*` and `FORVO_PREFERRED_COUNTRY` settings are copied
+  to the database on the first start and not read again. Use `/setup` from then
+  on.

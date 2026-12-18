@@ -21,7 +21,9 @@ def anyio_backend():
 
 
 def ctx():
-    return SimpleNamespace(bot_data={"settings": Settings.from_env({"ALLOWED_USER_ID": "42"})})
+    return SimpleNamespace(
+        bot=SimpleNamespace(id=99), bot_data={"settings": Settings.from_env({"ALLOWED_USER_ID": "42"})}
+    )
 
 
 def update_from(user_id):
@@ -37,6 +39,12 @@ async def test_guard_lets_allowed_user_through():
 async def test_guard_stops_everyone_else(user_id):
     with pytest.raises(ApplicationHandlerStop):
         await guard(update_from(user_id), ctx())
+
+
+async def test_guard_drops_the_bots_own_notices_quietly(caplog):
+    with caplog.at_level(logging.WARNING), pytest.raises(ApplicationHandlerStop):
+        await guard(update_from(99), ctx())
+    assert caplog.records == []
 
 
 def test_format_entry_escapes_html():
@@ -234,6 +242,7 @@ class FakeBot:
         self.sent = []
         self.calls = []  # (name, args, kwargs)
         self.next_id = 100
+        self.username = "test_bot"
 
     async def _call(self, name, *args, **kwargs):
         error = self.fail.get(name)
@@ -474,7 +483,7 @@ def reply_message(text, reply_to_id, sent):
 
     replied = SimpleNamespace(message_id=reply_to_id) if reply_to_id else None
     return SimpleNamespace(
-        text=text, chat_id=1, message_id=999, reply_to_message=replied, reply_text=reply_text
+        text=text, chat_id=1, message_id=999, message_thread_id=None, reply_to_message=replied, reply_text=reply_text
     )
 
 

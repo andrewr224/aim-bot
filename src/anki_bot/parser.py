@@ -14,7 +14,7 @@ _ARTICLE_RES = {
 }
 
 HELP_TEXT = (
-    "Send one Spanish word or phrase per message, optionally with its English:\n"
+    "Send one word or phrase per message, optionally with its translation:\n"
     "gato\n"
     "el gato = cat\n"
     "la alacena, la despensa = pantry\n"
@@ -55,7 +55,7 @@ def parse_entry(text: str, language: str) -> Entry:
         if t
     )
     if not terms:
-        raise ParseError("I couldn't find a Spanish word.\n\n" + HELP_TEXT)
+        raise ParseError("I couldn't find a word.\n\n" + HELP_TEXT)
 
     return Entry(word=word, terms=terms, translation=translation.strip() or None)
 
