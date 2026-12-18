@@ -557,7 +557,7 @@ So the decks really do differ: English has no translation and keeps its audio on
   - `thread_id`: the deck's topic in the bot chat (§16.3).
   - The word fields to search for duplicates: the target note type's `word` field, plus the first field of every other note type used in the deck.
 - A step whose role no field has is skipped entirely. No audio field means no Forvo request, and no picture field means no image search and no picker. In that case the bot asks for a plain **Add** / **Cancel** before adding, because the picture tap is no longer there to serve as approval.
-- **Upgrade path.** If the `decks` table is empty but the old `ANKI_DECK`/`FIELD_*` variables are set, create one deck row from them at startup, with no topic. Until `/setup` → **Edit** gives it a topic, words sent in the general chat go straight to that deck, so the running bot keeps working. If there are no decks at all, answer every word with "Run /setup first".
+- **Upgrade path.** If the `decks` table is empty but the old `ANKI_DECK`/`FIELD_*` variables are set, create one deck row from them at startup, with no topic. Until `/setup` → **Edit** gives it a topic, words go straight to that deck, so the running bot keeps working. If there are no decks at all, answer every word with "Run /setup first".
 
 ### 16.3 Deck topics
 
@@ -566,14 +566,22 @@ Each managed deck has its own **topic** in the private chat with the bot. Where 
 - Uses Telegram's topics in private chats (Bot API 9.3 and later). The bot creates and edits them with `createForumTopic` and `editForumTopic`.
 - **Topics are created only by `/setup`**, one for each deck the user chooses to manage. Other Anki decks get no topic.
 - The topic name is the deck's flag and name, e.g. `🇪🇸 Spanish`. Its first message is a pinned summary of the deck's settings.
-- A topic the user created themselves is not linked to any deck. A word sent there gets "This topic isn't linked to a deck. Run /setup in the general chat to add one."
+- A topic the user created themselves is not linked to any deck. A word sent there gets "This topic isn't linked to a deck. Run /setup to add one."
 - Topic mode is switched on by the bot itself with `setMySettings` (Bot API 10.5): topics on, and users not allowed to create or delete them. If that fails, the user does it in @BotFather. python-telegram-bot 22.8 has no method for it, so it goes through `do_api_request`.
 - A topic in a private chat cannot be closed, only deleted (`deleteForumTopic`).
-- **Try on the real bot before milestone 15:** albums, `ForceReply`, pinning, editing and deleting inside a topic; where a message typed outside any topic arrives; whether an ordinary message in a topic carries a `reply_to_message` to the topic's creation message; the error for a deleted topic.
+- **📥 Inbox.** A topic the bot creates with the first `/setup`, for words without a deck and for general notices.
+  - There is no usable general chat: the "All" view in the user's Telegram app is only a list of every message, and text typed there goes to an existing topic (tried on 2026-12-18).
+  - A message that does arrive without a topic is treated as sent to the Inbox.
+  - If the Inbox was deleted, the bot creates it again when it needs it.
+  - A word typed in "All" may land in any deck's topic, which the bot cannot detect. The README says to open the topic first.
+- **Tried on the real bot, 2026-12-18:**
+  - Albums, audio albums, buttons, `ForceReply`, pinning, editing, deleting and renaming all work inside a topic.
+  - An ordinary message in a topic has a `reply_to_message` pointing at the topic's creation message (`forum_topic_created` is set). Treat it as no reply.
+  - Sending to a deleted topic fails with `BadRequest: Message thread not found`.
 
 ### 16.4 `/setup` (Telegram)
 
-`/setup` is sent in the general chat. Sent inside a deck's topic, it opens that deck's **Edit** directly. It shows the managed decks, each with **Edit** and **Remove**, and a **➕ Add a deck** button.
+`/setup` works in any topic. Sent inside a deck's topic, it opens that deck's **Edit** directly. It shows the managed decks, each with **Edit** and **Remove**, and a **➕ Add a deck** button.
 
 **➕ Add a deck** is a guided conversation with inline buttons:
 
@@ -598,18 +606,18 @@ Changing the note type in **Edit** starts the fields again.
 **Remove** asks for confirmation, saying that the topic and all its messages will be deleted and how many waiting words will be cancelled. Then the deck row and the topic are deleted. Notes already approved are still added, and Anki is not touched.
 
 **Checks:**
-- At startup and before each add, check that each managed deck, note type and field still exists. If one is gone, the bot says so in the general chat and asks the user to run `/setup` → **Edit**. Jobs for other decks carry on.
-- If the bot can't send to a topic because the topic was deleted, it marks the deck "topic missing" and says so in the general chat. **Edit** → Save creates a new topic.
+- At startup and before each add, check that each managed deck, note type and field still exists. If one is gone, the bot says so in the Inbox and asks the user to run `/setup` → **Edit**. Jobs for other decks carry on.
+- If the bot can't send to a topic because the topic was deleted, it marks the deck "topic missing" and says so in the Inbox. **Edit** → Save creates a new topic.
 - A job stores a copy of its deck's settings when it is created, so a `/setup` in the middle does not change jobs already in progress.
 
 ### 16.5 Choosing the deck for a word
 
 1. **In a deck's topic:** use that deck.
-2. **In the general chat:** the bot replies "Which deck is 'casa' for?", with one button per managed deck (`🇪🇸 Spanish`, `🇵🇹 Portuguese`, …) and **Cancel**.
+2. **In the Inbox** (§16.3): the bot replies "Which deck is 'casa' for?", with one button per managed deck (`🇪🇸 Spanish`, `🇵🇹 Portuguese`, …) and **Cancel**.
    - On a tap (callback `deck:<job>:<deck_id>`), the bot **moves the word into that deck's topic**: it posts the user's original text there, and the job runs in that topic from then on.
-   - The question in the general chat is edited to "→ 🇪🇸 Spanish", with a link to the topic.
+   - The question in the Inbox is edited to "→ 🇪🇸 Spanish", with a link to the topic.
    - With exactly one managed deck, the bot skips the question and moves the word straight away.
-   - Each word sent in the general chat gets its own question, so several can wait at once.
+   - Each word sent in the Inbox gets its own question, so several can wait at once.
 3. **In a topic not linked to a deck:** the message from §16.3.
 4. **No managed decks:** "Run /setup first".
 
@@ -618,8 +626,8 @@ Changing the note type in **Edit** starts the fields again.
 - Each job stores its `chat_id` and `thread_id`. Every message for that job goes to its topic: albums, pickers, prompts, retry notices, and resumes after a restart.
 - Replies (the §13 and §14 prompts, and the reply-to-picker shortcut) are matched by message id as before, so they also work inside topics.
 - A picture or GIF sent without a reply (§15.1) is matched only to words waiting in the same topic.
-- `/queue` inside a topic lists that deck's jobs; in the general chat it lists all jobs, grouped by deck.
-- `/setup` and `/speakers` are used in the general chat.
+- `/queue` inside a topic lists that deck's jobs; in the Inbox it lists all jobs, grouped by deck.
+- `/speakers` works in any topic.
 
 **No language check:** the bot does not warn when a word looks like another language. Naming the source language gives DeepL better single-word translations, and it then has nothing to detect.
 
@@ -645,12 +653,12 @@ Changing the note type in **Edit** starts the fields again.
 16. **`/setup` and deck topics**, as in §16.3–16.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §16.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
 17. **Several decks, one topic each**, as in §16.5:
     - topic → deck;
-    - the "which deck?" question in the general chat, and moving the word to the chosen topic;
+    - the "which deck?" question in the Inbox, and moving the word to the chosen topic;
     - every job message sent to its own topic, including after a restart;
     - `/queue` per topic.
 
-    Test with the three real decks: a Spanish word, a Portuguese word, an English word that goes to Front/Back with audio only, and one word sent in the general chat.
-18. **End-to-end check** against the container, as in milestone 10, across all three topics. Include the general-chat question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while a job waits in a topic.
+    Test with the three real decks: a Spanish word, a Portuguese word, an English word that goes to Front/Back with audio only, and one word sent in the Inbox.
+18. **End-to-end check** against the container, as in milestone 10, across all three topics. Include the Inbox question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while a job waits in a topic.
 
 ## 17. Ideas for later versions
 
