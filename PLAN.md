@@ -47,7 +47,7 @@ la alacena, la despensa = pantry
 echar de menos
 ```
 
-Parsing rules:
+Parsing rules (milestone 17 adds `:` as a second separator and a comment in `(…)`, see §17):
 - Split on the **first** `=`. The left side is the Spanish part and the right side is the optional English. Trim whitespace on both.
 - The Spanish part is split on `,` into **terms**, and each term is trimmed. Keep the original Spanish text exactly as typed (with articles) for the `Word` field: `la alacena, la despensa`.
 - For each term, make a **lookup form** by removing one leading article (case-insensitive): `el, la, los, las, un, una, unos, unas, lo`. Only remove it if more words follow (so `la` on its own stays `la`).
@@ -524,7 +524,7 @@ The Tenor API closed on 2026-06-30, and KLIPY is one of its replacements. `KLIPY
 - Telegram test, milestone 13: a GIF from Telegram's search, a photo from the gallery, a short video with sound, and two words waiting at once.
 - Telegram test, milestone 14: `correr` (GIFs first), switch to photos and back, More, Search for…, then pick. Check that the card moves in Anki.
 
-## 16. Version 2: several decks (milestones 15–18)
+## 16. Version 2: several decks (milestones 15–16, 19–20)
 
 Milestones 1–13, 15 and 16 are done; milestone 14 (§15.3) is parked. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
 
@@ -550,6 +550,7 @@ So the decks really do differ: English has no translation and keeps its audio on
     - `translation`: DeepL into `translate_to`, or the user's `= …` text.
     - `audio`: Forvo `[sound:…]`.
     - `picture`: the chosen picture.
+    - Later: `comment` (§17.2), and `definition` and `synonyms` for English (§18.2).
     - none: the field is left alone.
 
     A field may hold several roles, joined with a space. For example, English `Back` = `audio` + `picture`.
@@ -652,15 +653,172 @@ Changing the note type in **Edit** starts the fields again.
     - Add the plain Add/Cancel step for decks without pictures, and the per-language articles.
     - Nothing changes for the user yet. The existing tests are rewritten around `DeckConfig`.
 16. **`/setup` and deck topics** (done 2026-12-18; also sends every job message to its own topic), as in §16.3–16.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §16.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
-17. **Several decks, one topic each**, as in §16.5:
+17. **Message format: `:` and comments** (next), as in §17.
+18. **Definitions and synonyms for English**, as in §18.
+19. **Several decks, one topic each**, as in §16.5:
     - topic → deck;
     - the "which deck?" question in the Inbox, and moving the word to the chosen topic;
     - every job message sent to its own topic, including after a restart;
     - `/queue` per topic.
 
     Test with the three real decks: a Spanish word, a Portuguese word, an English word that goes to Front/Back with audio only, and one word sent in the Inbox.
-18. **End-to-end check** against the container, as in milestone 10, across all three topics. Include the Inbox question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while a job waits in a topic.
+20. **End-to-end check** against the container, as in milestone 10, across all three topics. Include a word sent with `:` and a comment, the Inbox question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while a job waits in a topic.
 
-## 17. Ideas for later versions
+## 17. Message format: `:` and comments (milestone 17)
 
-- **Meaning field:** fill a field with a definition, for example from a free English dictionary. No source is chosen, and no deck needs it yet.
+The word and its translation can be separated by `=` or `:`, and a message can end with a comment in `(…)`. Both the translation and the comment are optional. This is the next milestone, built before definitions (18), several decks (19) and the end-to-end check (20).
+
+### 17.1 Separator
+
+If the message contains `=`, split on the first `=`. Otherwise, split on the first `:`. The other rules in §3 stay the same.
+
+| Message | Word | Translation |
+|---|---|---|
+| `el gato = cat` | el gato | cat |
+| `el gato: cat` | el gato | cat |
+| `gato` | gato | DeepL |
+| `gato:` | gato | DeepL, same as `gato =` |
+| `son las 3:00 = it's three` | son las 3:00 | it's three |
+| `son las 3:00 =` | son las 3:00 | DeepL |
+| `: cat` | rejected with the help text | |
+
+`=` wins, rather than whichever comes first, because:
+- A colon can be part of a phrase (`3:00`), while `=` almost never is. A trailing `=` lets the user send such a phrase without a translation.
+- Messages with `=` parse exactly as before. This matters for saved jobs too: `Job` parses `raw_text` again on every load, so only a waiting job with a `:` and no `=` could change during the upgrade.
+
+Accepted downside: `gato: cat = feline` gives the word `gato: cat`.
+
+### 17.2 Comment
+
+Full format: `<terms> [= or : <translation>] [(<comment>)]`.
+
+A new field role, `comment`, says which field takes the comment. In the user's Picture Words type that is `Gender, Personal Connection, Extra Info (Back side)`. **If no field of the deck has the role, parentheses stay ordinary text, as today.**
+
+With the role, a `(…)` at the very **end** of the message, with a space (or nothing) before it, is the comment. It is taken off first, then §17.1 applies to the rest.
+
+| Message | Word | Translation | Comment |
+|---|---|---|---|
+| `el gato = cat (informal)` | el gato | cat | informal |
+| `el gato (informal)` | el gato | DeepL | informal |
+| `el gato (note: a = b)` | el gato | DeepL | note: a = b |
+| `¿Cómo está (usted)? = How are you?` | ¿Cómo está (usted)? | How are you? | |
+| `amigo(a)` | amigo(a) | DeepL | |
+| `buenas noches = good night (going to bed) ()` | buenas noches | good night (going to bed) | |
+| `(informal)` | rejected with the help text | | |
+
+- Only the last group counts. An empty `()` at the end means "no comment" and keeps an earlier group as text.
+- Nested parentheses are not supported: `(a (b))` stays text.
+- The comment is not sent to DeepL, Forvo or the picture search, and is not part of the duplicate check.
+- The picker message and the "Added" summary show it.
+
+**Effect on current habits:** many existing notes keep hints like `(inf)` or `(for)` inside Translation (checked 2026-12-19). Once a deck has the role, such a hint at the end of a message goes to the comment field instead. Existing notes are not changed.
+
+**Turning it on:** `/setup` → **Edit** → Fields, once per deck. Nothing changes for a deck until then. Waiting jobs are safe, because each keeps its own copy of the deck's settings.
+
+### 17.3 Changes
+
+17. **Message format.**
+
+    Separator:
+    - `parser.py`: choose the separator in `parse_entry`, the only place that splits the message. Update the docstring, the `Entry.word` comment and `HELP_TEXT`, with one example using `:`.
+    - `test_parser.py`: the table above, spacing variants (`gato:cat`, `gato : cat`), several terms with `:`, and a colon inside the translation (`gato = cat: the animal`).
+    - README and §3: the format becomes `<terms> [= or : <translation>]`, with the trailing `=` trick.
+    - The "Resend it with the English" hint in `bot.py` keeps suggesting `=`, which works even when the word contains a colon.
+
+    Comment:
+    - `decks.py`: add `comment` to `ROLES`. `from_settings` reads a `field_<role>` setting for every role, so it must skip this one.
+    - `parser.py`: `Entry.comment`, and a `parse_entry` argument saying whether the deck takes comments. Both callers pass it: `bot.py`, and `Job` in `store.py`, which parses again on load.
+    - `setup.py`: the role's label, and preselection by field name (comment, note, extra, info, hint). Five role buttons per field are too many for one row, so use two rows and lower the limit on fields shown to stay under 100 buttons.
+    - `pipeline.py` and `views.py`: write the comment in `note_fields` (HTML-escaped) and show it in the picker and the summary.
+    - Tests: the table in §17.2 with and without the role, the note's fields, escaping, a job reloaded from the database, `/setup` preselection, and the upgrade from the old `.env` settings.
+    - README: the format, the `()` trick and how to turn it on.
+
+    No database migration is needed: the roles are stored as JSON and the comment comes from `raw_text`.
+
+    Telegram test: turn the role on for Spanish, then send `el gato: cat (informal)`, a word with only a comment, and a word with parentheses to a deck without the role.
+
+## 18. Definitions and synonyms for English (milestone 18)
+
+English decks can get a definition and synonyms from Wiktionary. Spanish and Portuguese are left for later (§19). No paid service and no AI.
+
+### 18.1 Source (checked 2026-12-19)
+
+`GET https://freedictionaryapi.com/api/v1/entries/en/<word>` serves Wiktionary entries as JSON. No key, 1,000 requests per hour per IP address. The answer is `entries[]` (one per part of speech and origin), each with `senses[]` (`definition`, `tags`, `examples`, `synonyms`, `subsenses`) and its own `synonyms`.
+
+| Seen in the answers | What the bot does |
+|---|---|
+| An unknown word is HTTP 200 with no entries | Treat it as "not found" |
+| `Run` finds nothing, `run` does | Try the word as typed, then in lower case |
+| `cupboard` starts with two obsolete senses | Drop senses tagged `obsolete`, `archaic`, `dated` or `rare`, unless nothing else is left |
+| `miss` has 28 senses, and "feel the absence of" is the 6th | Show 4 at a time, with **More meanings** |
+| `went` is only "simple past of go"; `colour` is only "standard spelling of color" | If every sense left only points to another word, look that word up too, once. Read the target from the text, because `colour` has no tag for it |
+| `run` lists `run` as its own synonym | Drop the word itself and repeats |
+| `miss` has no synonyms on any of its main senses | Leave the synonyms empty; never invent them |
+
+Phrases work: `give up`, `look forward to` and `take the mickey` were all found.
+
+### 18.2 Field roles
+
+Two new roles, `definition` and `synonyms`, offered in `/setup` only when the deck's language is English. If no field has either, there is no lookup. They may share a field with other roles, e.g. `Back` = `audio` + `definition` + `synonyms`. In such a field these two start on a new line (`<br>`) instead of after a space.
+
+### 18.3 In Telegram
+
+The choice message gets a 📖 part between the audio and the picture:
+
+```
+📖 miss
+✓ 1 · verb · To fail to hit, catch, grasp, etc.
+2 · verb · To avoid hitting.
+3 · verb · To fail to achieve or attain.
+4 · verb · To fail to experience, attend…
+Synonyms: none
+```
+
+- **[1] [2] [3] [4]** tick or untick a meaning. Several can be ticked, and with none ticked the note gets no definition. The first starts ticked.
+- **🔄 More meanings** adds the next 4, keeping the ticks. Shown only if there are more.
+- **🔍 Other word…** asks for another word to look up, as for the audio (§14.2).
+- **🚫 No synonyms** leaves them out. Tapping it again brings them back.
+- **Order:** Wiktionary's own, but a word sent with `to` shows verbs first, and one with `a`, `an` or `the` shows nouns first.
+- **Synonyms** are at most 3 per ticked meaning. If no ticked meaning has any, the note gets up to 3 from the entry of the first one, without a number.
+- **Text:** grammar labels such as `(transitive)` are removed. Labels that matter to a learner stay: region, `informal`, `slang`, `vulgar`. Long definitions are shortened in the message but not in the note.
+- **Several terms** (`cupboard, closet`): only the first is looked up. Other word… covers the rest.
+- A deck without pictures shows this with the plain **Add** / **Cancel**.
+
+**If the lookup fails** or finds nothing, the message has a warning and the word can still be added. It never marks the job FAILED.
+
+### 18.4 Several meanings in one note
+
+All ticked meanings go into the **same note**, in the order shown, whatever order they were tapped in. There is no limit on how many.
+
+- **One meaning:** plain text, no number.
+- **Two or more:** a numbered list, one per line (`<br>`), each with its part of speech. Synonyms use the same numbers, and a meaning without synonyms is left out of that list.
+
+For example, `miss` with meanings 4 and 6 ticked is saved as:
+
+```
+1. (verb) To fail to experience, attend, partake, take advantage of, etc.
+2. (verb) To become aware of the loss or absence of; to feel the want or need of…
+```
+
+The numbers in the note always start at 1. The choice message keeps Wiktionary's positions, so the buttons do not change while ticking.
+
+**A meaning learned later:** sending the word again gives the usual duplicate question (§4.4), and **Add anyway** makes a second note with the newly ticked meanings. The bot does not change existing notes.
+
+### 18.5 Changes
+
+18. **Definitions and synonyms.**
+    - New `dictionary.py`: the request, the rules in §18.1, and the ordering, kept apart from Telegram like `forvo.py` and `audio.py`.
+    - `decks.py`, `setup.py`: the two roles, their labels, and preselection by name (`definition`; `synonym`). Today `meaning` preselects `translation`; keep that. With comments (§17) there are 7 roles, so the button rows and the limit on fields must allow for them.
+    - `store.py`: one new column for the meanings found, the ticks and the synonyms switch, through `ADDED_COLUMNS`. Back up the database first, as for milestones 15 and 16.
+    - `pipeline.py`: the lookup runs alongside the audio in `enrich`; `note_fields` writes the two roles, HTML-escaped.
+    - `views.py`, `bot.py`: the 📖 part, its buttons, and the Other word… prompt with a new `kind` in `prompts`. Buttons carry the sense number, and late taps after adding are refused like the audio ones.
+    - README: what it does, where the text comes from (Wiktionary, CC BY-SA 4.0), and how to turn it on.
+
+    Tests use saved answers for `miss`, `cupboard`, `went`, `colour`, `run`, a phrase and an unknown word. Also: a timeout and HTTP 429, the ticks surviving a restart, one and several meanings (numbering, order, synonyms), shared fields, and that Spanish and Portuguese decks send no request.
+
+    Telegram test: `to miss` (tick the 4th and 6th meanings), `cupboard`, `colour`, `take the mickey`, and a made-up word. Check the card on the computer and in AnkiDroid.
+
+## 19. Ideas for later versions
+
+- **Definitions for Spanish and Portuguese:** Wiktionary through the same service explains these words in English, which mostly repeats the translation. For definitions in the language itself, rae-api.com (unofficial; 100 requests a day, 5,000 with a free key) works for Spanish words, but it had neither phrase tried. Dicionário Aberto works for Portuguese but is dated (no `geladeira`). An AI model could pick the meaning and simplify the wording, for a small cost.
+
