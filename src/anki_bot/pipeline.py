@@ -16,6 +16,7 @@ import logging
 import re
 import secrets
 import shutil
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -135,8 +136,14 @@ class Pipeline:
         self.http = http
         # One add at a time: a tap and the retry loop must not add the same job twice.
         self._add_lock = asyncio.Lock()
-        # Jobs being taken to the picker right now, so the retry loop leaves them alone.
+        # Jobs being fetched or taken to the picker right now, so nothing else starts them again.
         self.busy: set[int] = set()
+        # One word at a time per topic (PLAN.md §17): a lock per (chat_id, thread_id),
+        # the fetches running in the background, and the "📥 N more waiting" count
+        # each choice message shows, by job id.
+        self.topic_locks: defaultdict[tuple[int, int | None], asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.tasks: set[asyncio.Task] = set()
+        self.shown_waiting: dict[int, int] = {}
 
     def media_dir(self, job_id: int) -> Path:
         return self.settings.media_dir / str(job_id)
@@ -537,6 +544,15 @@ class Pipeline:
             job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen
         )
 
+    def approve_without_asking(self, job: Job) -> bool:
+        """ENRICHED → READY for a word with nothing to approve (PLAN.md §17.3)."""
+        if not nothing_to_approve(job):
+            return False
+        done = self.store.transition(job.id, State.ENRICHED, State.READY, chosen_image=None)
+        if done:
+            log.info("job %s: nothing to approve; adding without asking", job.id)
+        return done
+
     # --- duplicates ---
 
     async def find_duplicates(self, job: Job, anki: AnkiClient | None = None) -> list[Match]:
@@ -755,6 +771,17 @@ def audio_files_of(terms: list[dict]) -> list[str]:
 def speaker_changes(job: Job) -> list[tuple[str, int]]:
     """(username, ±1) for every term of the job (PLAN.md §14.3)."""
     return [(user, delta) for term in job.audio for user, delta in au.points(term).items()]
+
+
+def nothing_to_approve(job: Job) -> bool:
+    """True when the user would only be tapping Add (PLAN.md §17.3): no picture or
+    audio to choose, no translation from DeepL to check, and no warning to read."""
+    deck = job.deck
+    if deck.has("picture") or deck.has("audio"):
+        return False
+    if deck.has("translation") and job.translation_source != "you":
+        return False
+    return not job.warnings
 
 
 def pictures_exhausted(job: Job) -> bool:

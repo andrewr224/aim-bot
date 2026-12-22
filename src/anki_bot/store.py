@@ -343,6 +343,33 @@ class JobStore:
         ).fetchall()
         return [Job.from_row(r) for r in rows]
 
+    def topic_jobs(self, chat_id: int, thread_id: int | None, states: Iterable[State]) -> list[Job]:
+        """The topic's jobs in these states, oldest first: the order of its queue (PLAN.md §17)."""
+        states = [State(s).value for s in states]
+        rows = self._db.execute(
+            f"SELECT * FROM jobs WHERE chat_id = ? AND thread_id IS ? AND state IN ({', '.join('?' * len(states))})"
+            " ORDER BY id",
+            [chat_id, thread_id, *states],
+        ).fetchall()
+        return [Job.from_row(r) for r in rows]
+
+    def count_waiting(self, chat_id: int, thread_id: int | None, *, besides: int | None = None) -> int:
+        """Words in the topic's queue whose turn has not come yet (RECEIVED or ENRICHED)."""
+        return self._db.execute(
+            "SELECT COUNT(*) FROM jobs WHERE chat_id = ? AND thread_id IS ? AND state IN (?, ?) AND id IS NOT ?",
+            (chat_id, thread_id, State.RECEIVED.value, State.ENRICHED.value, besides),
+        ).fetchone()[0]
+
+    def topics_with(self, states: Iterable[State]) -> list[tuple[int, int | None]]:
+        """(chat_id, thread_id) of every topic that has a job in these states."""
+        states = [State(s).value for s in states]
+        rows = self._db.execute(
+            f"SELECT chat_id, thread_id FROM jobs WHERE state IN ({', '.join('?' * len(states))})"
+            " GROUP BY chat_id, thread_id ORDER BY MIN(id)",
+            states,
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
     def find_by_message(self, message_id: int) -> Job | None:
         """The job whose picker or search prompt is this message, if any."""
         row = self._db.execute(

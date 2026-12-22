@@ -110,7 +110,11 @@ async def test_late_tap_still_adds_the_note(monkeypatch, caplog):
     async def fake_add(bot, pipeline, job_id, *, tell_if_closed):
         added.append((job_id, tell_if_closed))
 
+    async def no_queue(bot, pipeline, job):
+        pass
+
     monkeypatch.setattr(bot_mod, "add_job", fake_add)
+    monkeypatch.setattr(bot_mod, "after_choice", no_queue)
     pipeline = FakePipeline(choose_result=True)
     update = SimpleNamespace(callback_query=StaleQuery("pick:5:2"))
     context = SimpleNamespace(bot=None, bot_data={"pipeline": pipeline})
@@ -608,7 +612,7 @@ async def test_other_text_is_still_a_new_word(real_pipeline, picture_search, mon
     async def fake_process(bot, pipeline, new_job):
         started.append(new_job.word)
 
-    monkeypatch.setattr(bot_mod, "process", fake_process)
+    monkeypatch.setattr(bot_mod, "queue_word", fake_process)
     message = reply_message("perro", reply_to, [])
     await on_text(SimpleNamespace(effective_message=message), SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
     assert started == ["perro"]

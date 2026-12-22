@@ -61,7 +61,8 @@ def message(sent, kind="animation", file_id="f", reply_to=None, size=1000, group
     fields[kind] = [SimpleNamespace(file_id="small"), attached] if kind == "photo" else attached
     replied = SimpleNamespace(message_id=reply_to) if reply_to else None
     return SimpleNamespace(effective_message=SimpleNamespace(
-        **fields, media_group_id=group, reply_to_message=replied, reply_text=reply_text
+        **fields, media_group_id=group, reply_to_message=replied, reply_text=reply_text,
+        chat_id=1, message_thread_id=None,
     ))
 
 

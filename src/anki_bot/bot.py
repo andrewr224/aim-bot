@@ -6,6 +6,7 @@ chosen while Anki is closed are added by a retry that runs every 60 s.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import shutil
@@ -42,7 +43,7 @@ from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import DeckConfig
 from .parser import HELP_TEXT, Entry, ParseError, parse_entry
-from .pipeline import DuplicateFound, Match, Pipeline, format_summary
+from .pipeline import DuplicateFound, Match, Pipeline, describe, format_summary
 from .views import (
     audio_caption,
     choice_message,
@@ -70,8 +71,8 @@ COMMANDS = [
 ]
 
 STATE_LABELS = {
-    State.RECEIVED: "fetching",
-    State.ENRICHED: "fetched, picker not sent",
+    State.RECEIVED: "waiting its turn",
+    State.ENRICHED: "fetched, waiting its turn",
     State.CONFIRM_DUPLICATE: "waiting for Add anyway / Cancel",
     State.AWAITING_CHOICE: "waiting for your choice",
     State.READY: "waiting for Anki",
@@ -177,7 +178,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     job = pipeline.store.create(message.chat_id, message.message_id, message.text, entry, deck, message.message_thread_id)
     log.info("job %s: parsed %r (%d terms)", job.id, entry.word, len(entry.terms))
-    await process(context.bot, pipeline, job)
+    await queue_word(context.bot, pipeline, job)
 
 
 def deck_for_word(pipeline: Pipeline, message: Message, username: str) -> tuple[Deck | None, str]:
@@ -209,38 +210,114 @@ async def notify(bot: Bot, job: Job, text: str, **kwargs) -> bool:
     return True
 
 
+# --- one word at a time (PLAN.md §17) ---
+
+FETCH_AHEAD = 3  # words fetched ahead of the current one in a topic
+CURRENT = (State.AWAITING_CHOICE, State.CONFIRM_DUPLICATE)  # out, waiting for the user
+QUEUED = (State.RECEIVED, State.ENRICHED)  # their turn has not come yet
+
+
 async def process(bot: Bot, pipeline: Pipeline, job: Job) -> None:
-    """Take a job from RECEIVED or ENRICHED to AWAITING_CHOICE, or to CONFIRM_DUPLICATE.
+    """Fetch a RECEIVED job now, then let its topic's queue move on.
 
-    Safe to call again for the same job (the retry loop does, after a Telegram error):
-    it works from the stored state and skips jobs another call is working on.
+    Safe to call again for the same job: it works from the stored state and skips
+    jobs another call is working on. The job is shown only when its turn comes.
     """
-    if job.id in pipeline.busy:
-        return
-    pipeline.busy.add(job.id)
-    try:
-        await _process(bot, pipeline, job.id)
-    finally:
-        pipeline.busy.discard(job.id)
-
-
-async def _process(bot: Bot, pipeline: Pipeline, job_id: int) -> None:
-    job = pipeline.store.get(job_id)
-    if job.state is State.RECEIVED:
+    if job.state is State.RECEIVED and job.id not in pipeline.busy:
+        pipeline.busy.add(job.id)
         try:
-            job = await pipeline.enrich(job)
-        except TranslationError as exc:
-            log.warning("job %s: translation failed: %s", job.id, exc)
-            await notify(bot, job, f"⚠️ {exc}\nResend it with the English, for example: {job.word} = …")
-            return
-        except Exception:
-            log.exception("job %s: fetching failed", job.id)
-            job = pipeline.store.get(job.id)
-            await notify(bot, job, f"⚠️ Something went wrong fetching {job.word}: {job.error}\nPlease send it again.")
-            return
-    if job.state is not State.ENRICHED:  # cancelled meanwhile, or another call got there first
-        return
+            await fetch(bot, pipeline, job.id)
+        finally:
+            pipeline.busy.discard(job.id)
+    await advance(bot, pipeline, job.chat_id, job.thread_id)
 
+
+async def queue_word(bot: Bot, pipeline: Pipeline, job: Job) -> None:
+    """A new word joins the end of its topic's queue."""
+    await advance(bot, pipeline, job.chat_id, job.thread_id)
+
+
+async def fetch(bot: Bot, pipeline: Pipeline, job_id: int) -> None:
+    """RECEIVED → ENRICHED. A failure is told to the user straight away; the job is then FAILED."""
+    job = pipeline.store.get(job_id)
+    if job is None or job.state is not State.RECEIVED:
+        return
+    try:
+        await pipeline.enrich(job)
+    except TranslationError as exc:
+        log.warning("job %s: translation failed: %s", job.id, exc)
+        await notify(bot, job, f"⚠️ {exc}\nResend it with the English, for example: {job.word} = …")
+    except Exception:
+        log.exception("job %s: fetching failed", job.id)
+        job = pipeline.store.get(job.id)
+        await notify(bot, job, f"⚠️ Something went wrong fetching {job.word}: {job.error}\nPlease send it again.")
+
+
+def start_fetch(bot: Bot, pipeline: Pipeline, job: Job) -> None:
+    """Fetch a job in the background, then move its topic on."""
+    pipeline.busy.add(job.id)  # before the task runs, so no other call starts it too
+
+    async def run() -> None:
+        try:
+            await fetch(bot, pipeline, job.id)
+        except Exception as exc:
+            # A bug, not a fetch error (those are handled in fetch). Fail the word rather
+            # than start it again and again, so the words behind it still get their turn.
+            log.exception("job %s: fetch task failed", job.id)
+            pipeline.store.transition(job.id, State.RECEIVED, State.FAILED, error=describe(exc))
+        finally:
+            pipeline.busy.discard(job.id)
+        try:
+            await advance(bot, pipeline, job.chat_id, job.thread_id)
+        except Exception:
+            log.exception("job %s: could not move the queue on", job.id)
+
+    task = asyncio.create_task(run())
+    pipeline.tasks.add(task)
+    task.add_done_callback(pipeline.tasks.discard)
+
+
+async def advance(bot: Bot, pipeline: Pipeline, chat_id: int, thread_id: int | None) -> None:
+    """Move a topic's queue on: fetch up to FETCH_AHEAD words ahead, show the next
+    word if none is current, and keep the current choice message's count right.
+
+    Called after anything that changes a topic's queue. A word with nothing to
+    approve is added without taking a turn, so the next one follows straight away.
+    """
+    store = pipeline.store
+    async with pipeline.topic_locks[(chat_id, thread_id)]:
+        while True:
+            current = store.topic_jobs(chat_id, thread_id, CURRENT)
+            queued = store.topic_jobs(chat_id, thread_id, QUEUED)
+            # The head becomes current once fetched, so with none current it fetches one more.
+            for job in queued[: FETCH_AHEAD + (0 if current else 1)]:
+                if job.state is State.RECEIVED and job.id not in pipeline.busy:
+                    start_fetch(bot, pipeline, job)
+            if current or not queued:
+                break
+            head = queued[0]
+            if head.state is not State.ENRICHED or head.id in pipeline.busy:
+                break  # still fetching: its task calls advance again when done
+            pipeline.busy.add(head.id)
+            try:
+                await present(bot, pipeline, head)
+            except Exception as exc:
+                # A bug or broken media, not Telegram: trying again would fail again and
+                # hold up every word behind it, so this word fails and the queue moves on.
+                log.exception("job %s: could not show it", head.id)
+                if store.transition(head.id, State.ENRICHED, State.FAILED, error=describe(exc)):
+                    pipeline.remove_media(head.id)
+                    await notify(bot, head, f"⚠️ Something went wrong showing {head.word}: {describe(exc)}\nPlease send it again.")
+            finally:
+                pipeline.busy.discard(head.id)
+            if store.get(head.id).state is State.ENRICHED:
+                break  # Telegram did not take it: the retry loop tries again
+        await update_waiting(bot, pipeline, chat_id, thread_id)
+
+
+async def present(bot: Bot, pipeline: Pipeline, job: Job) -> None:
+    """An ENRICHED job's turn: the duplicate question, the choice message, or, with
+    nothing to approve, the add itself."""
     matches = await pipeline.check_before_picker(job)
     if matches:
         if not await notify(
@@ -249,6 +326,10 @@ async def _process(bot: Bot, pipeline: Pipeline, job_id: int) -> None:
         ):
             # Ask again on the next retry rather than wait for an answer to nothing.
             pipeline.store.transition(job.id, State.CONFIRM_DUPLICATE, State.ENRICHED)
+        return
+
+    if pipeline.approve_without_asking(job):
+        await add_job(bot, pipeline, job.id, tell_if_closed=True)
         return
 
     try:
@@ -262,6 +343,32 @@ async def _process(bot: Bot, pipeline: Pipeline, job_id: int) -> None:
     except TelegramError as exc:
         # A network problem: the job stays ENRICHED and the retry loop sends it again.
         log.warning("job %s: could not send the picker, will retry: %s", job.id, exc)
+
+
+def choice_of(pipeline: Pipeline, job: Job) -> tuple[str, InlineKeyboardMarkup]:
+    """The job's choice message, with the count of words waiting behind it."""
+    waiting = pipeline.store.count_waiting(job.chat_id, job.thread_id, besides=job.id)
+    pipeline.shown_waiting[job.id] = waiting
+    return choice_message(job, waiting)
+
+
+async def update_waiting(bot: Bot, pipeline: Pipeline, chat_id: int, thread_id: int | None) -> None:
+    """Edit the current choice message if the number of words behind it changed."""
+    for job in pipeline.store.topic_jobs(chat_id, thread_id, [State.AWAITING_CHOICE]):
+        waiting = pipeline.store.count_waiting(chat_id, thread_id, besides=job.id)
+        if not job.picker_message_id or pipeline.shown_waiting.get(job.id) == waiting:
+            continue
+        text, markup = choice_of(pipeline, job)
+        await best_effort(
+            bot.edit_message_text(text, chat_id, job.picker_message_id, parse_mode="HTML", reply_markup=markup),
+            "update the waiting count",
+        )
+
+
+async def after_choice(bot: Bot, pipeline: Pipeline, job: Job) -> None:
+    """The word left its turn (saved, cancelled or failed): show the next one."""
+    pipeline.shown_waiting.pop(job.id, None)
+    await advance(bot, pipeline, job.chat_id, job.thread_id)
 
 
 async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
@@ -286,7 +393,7 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
         candidates = []
         warnings.append(f"Pictures: Telegram refused them ({exc})")
     shown = replace(job, audio=terms, image_candidates=candidates, warnings=warnings)
-    text, markup = choice_message(shown)
+    text, markup = choice_of(pipeline, shown)
     picker = await bot.send_message(
         job.chat_id, text, parse_mode="HTML", reply_markup=markup, **place(job)
     )
@@ -343,7 +450,7 @@ async def send_audio_album(
 async def replace_choice(bot: Bot, pipeline: Pipeline, job: Job) -> None:
     """Send the choice message again at the bottom, below the newest album, and
     delete the old one (or, if Telegram won't delete it, take its buttons away)."""
-    text, markup = choice_message(job)
+    text, markup = choice_of(pipeline, job)
     old = job.picker_message_id
     try:
         message = await bot.send_message(
@@ -370,9 +477,9 @@ async def drop_message(bot: Bot, chat_id: int, message_id: int) -> None:
         await best_effort(bot.edit_message_reply_markup(chat_id, message_id, reply_markup=None), "remove old buttons")
 
 
-async def refresh_choice(query, job: Job) -> None:
+async def refresh_choice(query, pipeline: Pipeline, job: Job) -> None:
     """Show a tick or No audio in place."""
-    text, markup = choice_message(job)
+    text, markup = choice_of(pipeline, job)
     await best_effort(query.edit_message_text(text, parse_mode="HTML", reply_markup=markup), "update the choice")
 
 
@@ -511,7 +618,7 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
         await notify(bot, job, text + problems)
         if batch.exhausted and not batch.new_query and job.picker_message_id:
             # Leave the other buttons, but More pictures would only say this again.
-            _, markup = choice_message(replace(job, image_paging=batch.paging))
+            _, markup = choice_of(pipeline, replace(job, image_paging=batch.paging))
             await best_effort(
                 bot.edit_message_reply_markup(job.chat_id, job.picker_message_id, reply_markup=markup),
                 "hide More pictures",
@@ -524,7 +631,7 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
         job, image_candidates=batch.candidates, image_batch=batch.number, image_query=batch.query,
         image_paging=batch.paging, warnings=warnings,
     )
-    text, markup = choice_message(shown)
+    text, markup = choice_of(pipeline, shown)
     try:
         await send_album(bot, job, batch.candidates, pipeline.candidate_data_of(job.id, batch.candidates))
         picker = await bot.send_message(
@@ -602,17 +709,17 @@ def job_for_file(pipeline: Pipeline, message: Message) -> tuple[Job | None, str]
         if not job.deck.has("picture"):
             return None, NO_PICTURES
         return job, ""
-    waiting = [
-        j for j in store.list([State.RECEIVED, State.ENRICHED, State.AWAITING_CHOICE])
-        if j.deck.has("picture")
-    ]
-    if len(waiting) > 1:
+    # One word at a time per topic (PLAN.md §17): the topic's current word, if it takes pictures.
+    chat_id, thread_id = message.chat_id, message.message_thread_id
+    current = [j for j in store.topic_jobs(chat_id, thread_id, [State.AWAITING_CHOICE]) if j.deck.has("picture")]
+    if len(current) > 1:  # only jobs from before the queue
         return None, "Which word is this for? Reply to its message with the picture."
-    if not waiting:
-        return None, "No word is waiting for a picture. Send the word first."
-    if waiting[0].state is not State.AWAITING_CHOICE:
-        return None, f"Still fetching {waiting[0].word}. Send the picture again once its buttons appear."
-    return waiting[0], ""
+    if current:
+        return current[0], ""
+    queued = [j for j in store.topic_jobs(chat_id, thread_id, QUEUED) if j.deck.has("picture")]
+    if queued:
+        return None, f"Still fetching {queued[0].word}. Send the picture again once its buttons appear."
+    return None, "No word is waiting for a picture. Send the word first."
 
 
 async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -664,6 +771,7 @@ async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     await drop_prompts(context.bot, pipeline.store, job)
     await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
+    await after_choice(context.bot, pipeline, job)
 
 
 # --- choosing the audio (PLAN.md §14): AWAITING_CHOICE → AWAITING_CHOICE ---
@@ -700,7 +808,7 @@ async def on_track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await already_handled(query)
         return
     await best_effort(query.answer(), "answer the tap")
-    await refresh_choice(query, updated)
+    await refresh_choice(query, pipeline, updated)
 
 
 async def on_no_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -712,7 +820,7 @@ async def on_no_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await already_handled(query)
         return
     await best_effort(query.answer(), "answer the tap")
-    await refresh_choice(query, updated)
+    await refresh_choice(query, pipeline, updated)
 
 
 async def on_more_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -828,6 +936,7 @@ async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
     await drop_prompts(context.bot, pipeline.store, job)
     await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
+    await after_choice(context.bot, pipeline, job)
 
 
 async def on_cancel_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -842,6 +951,7 @@ async def on_cancel_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
     await drop_prompts(context.bot, pipeline.store, job)
     await notify(context.bot, job, f"🚫 Cancelled: {job.word}")
+    await after_choice(context.bot, pipeline, job)
 
 
 # --- duplicate answer: CONFIRM_DUPLICATE(_READY) → ENRICHED / READY / CANCELLED ---
@@ -863,8 +973,10 @@ async def on_duplicate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     job = pipeline.store.get(int(job_id))
     if new_state is State.CANCELLED:
         await notify(context.bot, job, f"🚫 Cancelled: {job.word}")
+        await after_choice(context.bot, pipeline, job)
     elif new_state is State.ENRICHED:
-        await process(context.bot, pipeline, job)  # allow_duplicate is set: straight to the picker
+        # allow_duplicate is set: it is still the topic's next word, so its picker comes now.
+        await advance(context.bot, pipeline, job.chat_id, job.thread_id)
     else:  # READY: the picture was chosen before the duplicate turned up
         await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
 
@@ -904,10 +1016,11 @@ async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> tuple[int, bool]:
     pipeline: Pipeline = context.bot_data["pipeline"]
     for job in pipeline.store.jobs_with_stale_prompts():
         await drop_prompts(context.bot, pipeline.store, job)
-    for job in pipeline.store.list([State.ENRICHED]):
-        if job.id not in pipeline.busy:
-            log.info("job %s: sending the picker again", job.id)
-            await process(context.bot, pipeline, job)
+    for chat_id, thread_id in pipeline.store.topics_with(QUEUED):
+        try:
+            await advance(context.bot, pipeline, chat_id, thread_id)
+        except Exception:  # one broken topic must not stop the notes waiting for Anki
+            log.exception("topic %s/%s: could not move the queue on", chat_id, thread_id)
     ready = pipeline.store.list([State.READY])
     for job in ready:
         if not await add_job(context.bot, pipeline, job.id, tell_if_closed=False):
@@ -924,14 +1037,29 @@ async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> tuple[int, bool]:
 
 
 def format_queue(jobs: list[Job]) -> str:
+    """Jobs by topic: the current word, the words waiting their turn in order
+    (numbered), then the rest (waiting for Anki, failed). PLAN.md §17.4."""
     if not jobs:
         return "Nothing in the queue."
     lines = ["<b>Queue</b>"]
+    topics: dict[tuple[int, int | None], list[Job]] = {}
     for job in jobs:
-        line = f"#{job.id} {html.escape(job.word)} — {STATE_LABELS[job.state]}"
-        if job.state is State.FAILED and job.error:
-            line += f": {html.escape(job.error)}"
-        lines.append(line)
+        topics.setdefault((job.chat_id, job.thread_id), []).append(job)
+    rank = {**dict.fromkeys(CURRENT, 0), **dict.fromkeys(QUEUED, 1)}
+    for topic_jobs in topics.values():
+        if len(topics) > 1:
+            deck = topic_jobs[0].deck
+            lines.append(f"\n<b>{html.escape(topic_name(deck) if deck else 'No deck')}</b>")
+        ordered = sorted(topic_jobs, key=lambda j: (rank.get(j.state, 2), j.id))
+        place_in_line = 0
+        for job in ordered:
+            line = f"#{job.id} {html.escape(job.word)} — {STATE_LABELS[job.state]}"
+            if job.state in QUEUED:
+                place_in_line += 1
+                line = f"{place_in_line}. {line}"
+            if job.state is State.FAILED and job.error:
+                line += f": {html.escape(job.error)}"
+            lines.append(line)
     lines.append("\n/cancel &lt;id&gt; removes one.")
     return "\n".join(lines)
 
@@ -966,6 +1094,7 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         text = f"There is no job #{job_id}."
     elif cancelled:
         await drop_prompts(context.bot, pipeline.store, job)
+        await after_choice(context.bot, pipeline, job)
         text = f"🚫 Cancelled #{job_id}: {job.word}"
     else:
         text = f"Job #{job_id} ({job.word}) is already {STATE_LABELS[job.state]}."
@@ -1011,12 +1140,12 @@ async def resume(context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     app = context.application
     pipeline: Pipeline = app.bot_data["pipeline"]
-    for job in pipeline.store.list([State.RECEIVED, State.ENRICHED]):
-        log.info("job %s: resuming from %s", job.id, job.state)
+    for chat_id, thread_id in pipeline.store.topics_with(QUEUED):
+        log.info("topic %s/%s: resuming its queue", chat_id, thread_id)
         try:
-            await process(app.bot, pipeline, job)
+            await advance(app.bot, pipeline, chat_id, thread_id)
         except Exception:
-            log.exception("job %s: could not resume", job.id)
+            log.exception("topic %s/%s: could not resume", chat_id, thread_id)
     waiting = pipeline.store.list(
         [State.CONFIRM_DUPLICATE, State.AWAITING_CHOICE, State.READY, State.CONFIRM_DUPLICATE_READY]
     )
@@ -1067,6 +1196,12 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def post_shutdown(app: Application) -> None:
+    # Stop the background fetches before their HTTP client closes; otherwise each would
+    # fail its word. Cancelled, the words stay RECEIVED and resume() fetches them again.
+    tasks = list(app.bot_data["pipeline"].tasks)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     await app.bot_data["http"].aclose()
     app.bot_data["pipeline"].store.close()
 

@@ -139,18 +139,30 @@ def audio_rows(job: Job) -> list[list[Button]]:
 # --- the choice message ---
 
 
-def choice_message(job: Job) -> tuple[str, InlineKeyboardMarkup]:
-    """The entry, warnings, a 🔊 line per term and the picture prompt, with every button."""
+def waiting_line(waiting: int) -> str:
+    """How many words wait behind this one in its topic (PLAN.md §17.4)."""
+    if not waiting:
+        return ""
+    return f"\n\n📥 {waiting} more waiting"
+
+
+def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    """The entry, warnings, a 🔊 line per term and the picture prompt, with every button.
+
+    ``waiting`` is the number of words queued behind this one in its topic.
+    """
     text = format_entry(job.entry, job.translation, job.translation_source)
     for warning in job.warnings:
         text += f"\n⚠️ {html.escape(warning)}"
     if job.audio:
         text += "\n\n" + "\n".join(audio_line(job, i) for i in range(len(job.audio)))
     if not job.deck.has("picture"):
-        return text + "\n\nAdd this note?", InlineKeyboardMarkup(audio_rows(job) + add_rows(job.id))
+        text += waiting_line(waiting) + "\n\nAdd this note?"
+        return text, InlineKeyboardMarkup(audio_rows(job) + add_rows(job.id))
     if job.image_query:
         text += f"\n\nSearched: <i>{html.escape(job.image_query)}</i>"
     has_pictures = bool(job.image_candidates)
+    text += waiting_line(waiting)
     text += "\n\n🖼 Pick a picture:" if has_pictures else "\n\nNo pictures to show."
     rows = audio_rows(job)
     if rows:

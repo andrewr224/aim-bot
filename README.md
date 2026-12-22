@@ -51,12 +51,24 @@ echar de menos
 Commas separate terms; each gets its own pronunciation. A leading article
 (or the `to` of an English verb) is kept in the note but ignored for lookups.
 
+**One word at a time.** Send as many words as you like: each topic shows one
+word at a time, and the next one comes as soon as you choose (it does not wait
+for Anki). The choice message says how many more are waiting (`📥 3 more
+waiting`), and the next three are fetched in the background so they appear
+straight away. `/queue` shows the order.
+
+**Nothing to choose?** In a deck with no picture or audio field, a word whose
+translation you typed yourself (`gato = cat`) is added straight away, without
+asking. If DeepL translated it, the bot still asks **Add** / **Cancel**, so you
+can check the translation.
+
 ## Your own GIFs and pictures
 
-While a word waits for a picture, send a GIF, photo or video to the chat, for
+While a word waits for a picture, send a GIF, photo or video to its topic, for
 example from Telegram's GIF search. It is used as the picture, and the note is
-added right away, like tapping a picture. If several words are waiting, reply
-to the one you mean, or tap its **📎 Use my own** button first.
+added right away, like tapping a picture. It goes to the word currently shown
+in that topic; to be sure, reply to the word, or tap its **📎 Use my own**
+button first.
 
 GIFs and videos become a small animated picture without sound: the first 6
 seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.
@@ -67,7 +79,7 @@ seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.
 |---|---|
 | `/help` | Input format and commands |
 | `/setup` | Add, change and remove decks. In a deck's topic, it opens that deck |
-| `/queue` | Jobs that are not added or cancelled yet, with their state and id |
+| `/queue` | Jobs that are not added or cancelled yet, per topic in order, with their state and id |
 | `/retry` | Try the notes that are waiting for Anki now, instead of within the next minute |
 | `/cancel <id>` | Cancel a job (also clears a failed one from `/queue`) |
 | `/speakers` | The Forvo speaker ratings, with ⭐ Promote, ⛔ Block and ↺ Reset buttons |

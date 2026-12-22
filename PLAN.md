@@ -653,8 +653,8 @@ Changing the note type in **Edit** starts the fields again.
     - Add the plain Add/Cancel step for decks without pictures, and the per-language articles.
     - Nothing changes for the user yet. The existing tests are rewritten around `DeckConfig`.
 16. **`/setup` and deck topics** (done 2026-12-18; also sends every job message to its own topic), as in §16.3–16.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §16.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
-17. **One word at a time** (next), as in §17.
-18. **The choice message**, as in §18.
+17. **One word at a time** (done 2026-12-22), as in §17.
+18. **The choice message** (next), as in §18.
 19. **Lists and the message format** (`:` and comments), as in §19.
 20. **Definitions and synonyms for English**, as in §20.
 21. **Several decks, one topic each**, as in §16.5:
@@ -710,6 +710,8 @@ This changes how a deck without pictures works today: it always asked.
 - The 60 s retry loop resends a choice message only for the word whose turn it is, never for words behind it.
 - After a restart, `resume` calls `advance` for every topic with unfinished jobs.
 - No database migration: jobs already store `chat_id`, `thread_id` and an increasing `id`.
+- A word that cannot be shown for a reason other than Telegram (a bug, missing media) fails with a message, so it never holds up the words behind it. The same goes for a fetch task that crashes.
+- On shutdown, the background fetches are cancelled before the HTTP client closes. Their words stay `RECEIVED` and are fetched again after the restart.
 
 ### 17.6 Milestone
 

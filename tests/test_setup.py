@@ -351,7 +351,7 @@ async def test_word_goes_to_the_deck_of_its_topic(env, monkeypatch):
     async def fake_process(bot, pipeline, job):
         jobs.append(job)
 
-    monkeypatch.setattr(bot_mod, "process", fake_process)
+    monkeypatch.setattr(bot_mod, "queue_word", fake_process)
     sent = []
 
     async def send(text, thread):
