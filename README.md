@@ -9,16 +9,20 @@ Send a word in a deck's topic, and the bot does what that deck's cards need:
    want (the first is ticked already), or **🔄 More audio**, **🚫 No audio**
    or **🔍 Other word…**. The bot learns which speakers you like from your
    picks and puts them first next time;
-3. shows up to four pictures (Pexafy, then Pixabay) to choose from. If none
-   fits, **🔄 More pictures** shows the next ones, and **🔍 Search for…** (or
-   a reply to the picker) searches for your own words. You can also send your
-   own GIF, photo or video (see below);
-4. adds the note to Anki once you tap a picture or **Skip** (or **Add**, for a
-   deck without pictures).
+3. shows up to four pictures (Pexafy, then Pixabay). Tap one to select it
+   (✓); **No picture** is selected to start with. If none fits, **🔄 More**
+   shows the next ones, and **🔍 Search** (or a reply to the choice message)
+   searches for your own words. You can also send your own GIF, photo or
+   video (see below);
+4. adds the note to Anki when you tap **✅ Add**, with the selected picture
+   and recordings. **✖️ Cancel** drops the word.
+
+Once a word is added or cancelled, its recordings, pictures and buttons are
+deleted, and one line stays: `✅ Added: gato → cat`.
 
 If the word is already in the deck, it asks **Add anyway** / **Cancel** first.
-If Anki is closed, the note waits in a queue and is added within a minute of
-Anki opening.
+If Anki is closed, the line says `⏳ … waiting for Anki`, and the note is added
+within a minute of Anki opening.
 
 ## Decks
 
@@ -65,10 +69,10 @@ can check the translation.
 ## Your own GIFs and pictures
 
 While a word waits for a picture, send a GIF, photo or video to its topic, for
-example from Telegram's GIF search. It is used as the picture, and the note is
-added right away, like tapping a picture. It goes to the word currently shown
-in that topic; to be sure, reply to the word, or tap its **📎 Use my own**
-button first.
+example from Telegram's GIF search. It is selected as the picture (**✓ 📎 My
+own**), and **✅ Add** adds the note. It goes to the word currently shown in
+that topic; to be sure, reply to the word, or tap its **📎 My own** button
+first. Sending another one replaces it.
 
 GIFs and videos become a small animated picture without sound: the first 6
 seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.

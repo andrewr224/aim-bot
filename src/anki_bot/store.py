@@ -42,7 +42,10 @@ UNFINISHED = (
 )
 
 # Job attributes stored as JSON text in a column named <attribute>_json.
-JSON_FIELDS = ("terms", "audio_files", "image_candidates", "warnings", "image_paging", "seen_urls", "audio")
+JSON_FIELDS = (
+    "terms", "audio_files", "image_candidates", "warnings", "image_paging", "seen_urls", "audio",
+    "picture_choice", "message_ids",
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -69,6 +72,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     thread_id             INTEGER,
     allow_duplicate       INTEGER NOT NULL DEFAULT 0,
     warnings_json         TEXT NOT NULL DEFAULT '[]',
+    picture_choice_json   TEXT NOT NULL DEFAULT '{}',
+    message_ids_json      TEXT NOT NULL DEFAULT '[]',
+    status_message_id     INTEGER,
     state                 TEXT NOT NULL,
     error                 TEXT,
     created_at            TEXT NOT NULL,
@@ -120,6 +126,10 @@ ADDED_COLUMNS = {
     "deck_id": "INTEGER",
     "deck_json": "TEXT",
     "thread_id": "INTEGER",
+    # PLAN.md §18
+    "picture_choice_json": "TEXT NOT NULL DEFAULT '{}'",
+    "message_ids_json": "TEXT NOT NULL DEFAULT '[]'",
+    "status_message_id": "INTEGER",
 }
 
 
@@ -159,7 +169,12 @@ class Job:
     deck: DeckConfig | None  # the deck's settings when the job was created; None = not chosen yet
     thread_id: int | None  # the topic the job runs in; None = the general chat
     allow_duplicate: bool
-    warnings: list[str]  # shown in the summary, e.g. a failed image provider
+    warnings: list[str]  # shown in the choice message, e.g. a failed image provider
+    # The selected picture (PLAN.md §18.2): {} = no picture, {"batch", "n", "file"} for
+    # a candidate, {"own": True, "file"} for the user's own. The file is ready to add.
+    picture_choice: dict[str, Any]
+    message_ids: list[int]  # every message the bot sent for the job, deleted once it is done
+    status_message_id: int | None  # "⏳ … waiting for Anki", edited once the note is added
     state: State
     error: str | None
     created_at: str
@@ -369,6 +384,12 @@ class JobStore:
             states,
         ).fetchall()
         return [(r[0], r[1]) for r in rows]
+
+    def add_messages(self, job_id: int, message_ids: Iterable[int]) -> None:
+        """Remember messages sent for the job, to delete them once it is done (PLAN.md §18.3)."""
+        job = self.get(job_id)
+        if job is not None:
+            self._set(job_id, {"message_ids": [*job.message_ids, *message_ids]})
 
     def find_by_message(self, message_id: int) -> Job | None:
         """The job whose picker or search prompt is this message, if any."""

@@ -7,7 +7,7 @@ from telegram.error import BadRequest, NetworkError
 from telegram.ext import ApplicationHandlerStop
 
 from anki_bot import bot as bot_mod
-from anki_bot.bot import format_entry, guard, on_choice, on_error, picker_keyboard
+from anki_bot.bot import format_entry, guard, on_add, on_error
 from anki_bot.config import Settings
 from anki_bot.parser import parse_entry
 from deck_helpers import DECK
@@ -49,31 +49,14 @@ async def test_guard_drops_the_bots_own_notices_quietly(caplog):
 
 def test_format_entry_escapes_html():
     text = format_entry(parse_entry("la <b>casa</b>", "es"), "house & home", "you")
-    assert "&lt;b&gt;casa&lt;/b&gt;" in text
-    assert "house &amp; home <i>(you)</i>" in text
+    assert text.startswith("<b>la &lt;b&gt;casa&lt;/b&gt;</b> → house &amp; home <i>(you)</i>")
     assert "lookup <i>&lt;b&gt;casa&lt;/b&gt;</i>" in text
 
 
-def test_format_entry_shows_source():
-    assert "cat <i>(DeepL)</i>" in format_entry(parse_entry("gato", "es"), "cat", "DeepL")
-
-
-def test_picker_keyboard_numbers_and_skip():
-    kb = picker_keyboard(12, 2, 3, more=True).inline_keyboard
-    assert [b.text for b in kb[0]] == ["1", "2", "3"]
-    assert kb[0][2].callback_data == "pick:12:2:3"
-    assert [(b.text, b.callback_data) for b in kb[1]] == [("Skip", "skip:12")]
-    assert [(b.text, b.callback_data) for b in kb[2]] == [
-        ("🔄 More pictures", "more:12"),
-        ("🔍 Search for…", "search:12"),
-    ]
-
-
-def test_picker_keyboard_without_pictures():
-    kb = picker_keyboard(12, 0, 0, more=False).inline_keyboard
-    assert [[b.text for b in row] for row in kb] == [
-        ["Skip → add without picture"], ["🔍 Search for…"], ["📎 Use my own"]
-    ]
+def test_format_entry_shows_lookups_only_without_an_article():
+    assert format_entry(parse_entry("gato", "es"), "cat", "DeepL") == "<b>gato</b> → cat <i>(DeepL)</i>"
+    text = format_entry(parse_entry("la mesa, silla", "es"), None, None)
+    assert text == "<b>la mesa, silla</b>\n• la mesa → lookup <i>mesa</i>"
 
 
 def test_callback_data_fits_telegram_limit():
@@ -94,45 +77,48 @@ class StaleQuery:
 
 
 class FakePipeline:
-    def __init__(self, choose_result):
-        self.choose_result = choose_result
-        self.store = SimpleNamespace(open_prompts=lambda job_id: [], get=lambda job_id: SimpleNamespace(id=job_id))
+    def __init__(self, approve_result):
+        self.approve_result = approve_result
+        self.store = SimpleNamespace(
+            open_prompts=lambda job_id: [], get=lambda job_id: SimpleNamespace(id=job_id, state=None)
+        )
         self.busy = set()
 
-    async def choose(self, job, number, batch=None):
-        self.chosen = (number, batch)
-        return self.choose_result
+    def approve(self, job):
+        self.approved = job.id
+        return self.approve_result
 
 
-async def test_late_tap_still_adds_the_note(monkeypatch, caplog):
+async def test_late_add_tap_still_adds_the_note(monkeypatch, caplog):
     added = []
 
     async def fake_add(bot, pipeline, job_id, *, tell_if_closed):
         added.append((job_id, tell_if_closed))
 
-    async def no_queue(bot, pipeline, job):
+    async def nothing(bot, pipeline, job):
         pass
 
     monkeypatch.setattr(bot_mod, "add_job", fake_add)
-    monkeypatch.setattr(bot_mod, "after_choice", no_queue)
-    pipeline = FakePipeline(choose_result=True)
-    update = SimpleNamespace(callback_query=StaleQuery("pick:5:2"))
+    monkeypatch.setattr(bot_mod, "after_choice", nothing)
+    monkeypatch.setattr(bot_mod, "clear_messages", nothing)
+    pipeline = FakePipeline(approve_result=True)
+    update = SimpleNamespace(callback_query=StaleQuery("add:5"))
     context = SimpleNamespace(bot=None, bot_data={"pipeline": pipeline})
 
     with caplog.at_level(logging.WARNING):
-        await on_choice(update, context)
-    assert pipeline.chosen == (2, 0)  # a picker from before batches: batch 0
+        await on_add(update, context)
+    assert pipeline.approved == 5
     assert added == [(5, True)]
     assert "could not answer the tap: Query is too old" in caplog.text
 
 
-async def test_late_repeat_tap_does_not_raise(monkeypatch):
+async def test_late_repeat_add_does_not_raise(monkeypatch):
     async def fail_add(*args, **kwargs):
         raise AssertionError("a repeat tap must not add")
 
     monkeypatch.setattr(bot_mod, "add_job", fail_add)
-    update = SimpleNamespace(callback_query=StaleQuery("skip:5"))
-    await on_choice(update, SimpleNamespace(bot=None, bot_data={"pipeline": FakePipeline(False)}))
+    update = SimpleNamespace(callback_query=StaleQuery("add:5"))
+    await on_add(update, SimpleNamespace(bot=None, bot_data={"pipeline": FakePipeline(False)}))
 
 
 async def test_network_errors_are_one_line(caplog):
@@ -265,6 +251,9 @@ class FakeBot:
 
     async def delete_message(self, *a, **k):
         return await self._call("delete_message", *a, **k)
+
+    async def delete_messages(self, *a, **k):
+        return await self._call("delete_messages", *a, **k)
 
     async def send_audio(self, *a, **k):
         return await self._call("send_audio", *a, **k)
@@ -421,7 +410,8 @@ async def test_broken_job_does_not_block_the_queue(real_pipeline):
     bot = FakeBot()
     tried, reachable = await retry_ready(SimpleNamespace(bot=bot, bot_data={"pipeline": p}))
     assert (tried, reachable) == (2, True)
-    assert [text.split(":")[0] for _, text in bot.sent] == ["⚠️ The note was not added", "✅ Added"]
+    assert [text.split(":")[0] for _, text in bot.sent] == ["⚠️ uno", "✅ Added"]
+    assert "uno: the note was not added: FileNotFoundError" in bot.sent[0][1]
 
 
 # --- More pictures and Search for… (PLAN.md §13) ---
@@ -478,6 +468,12 @@ def tap(data):
         async def edit_message_reply_markup(self, markup):
             answers.append(("markup", markup))
 
+        async def edit_message_text(self, text, **kwargs):
+            answers.append(("text", text, kwargs.get("reply_markup")))
+
+        async def delete_message(self):
+            answers.append("deleted")
+
     return SimpleNamespace(callback_query=Query()), answers
 
 
@@ -510,7 +506,9 @@ async def test_more_pictures_sends_the_next_batch(real_pipeline, picture_search)
     assert names == ["send_media_group", "send_message", "delete_message"]
     _, picker_args, picker_kwargs = bot.calls[1]
     assert "Searched: <i>cat</i>" in picker_args[1]
-    assert keyboard_rows(picker_kwargs["reply_markup"])[0] == [f"pick:{job.id}:1:1", f"pick:{job.id}:1:2"]
+    assert keyboard_rows(picker_kwargs["reply_markup"])[0] == [
+        f"pick:{job.id}:1:1", f"pick:{job.id}:1:2", f"skip:{job.id}"
+    ]
     # The old choice message (50) is deleted.
     assert bot.calls[2][1] == (1, 50)
 
@@ -524,16 +522,17 @@ async def test_more_pictures_sends_the_next_batch(real_pipeline, picture_search)
 
 
 async def test_tap_on_older_batch_is_refused(real_pipeline, picture_search):
-    from anki_bot.bot import on_choice, on_more
+    from anki_bot.bot import on_more, on_select
     from anki_bot.store import State
 
     p = real_pipeline
     job = waiting_job(p)
     await on_more(tap(f"more:{job.id}")[0], SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
     update, answers = tap(f"pick:{job.id}:0:1")
-    await on_choice(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
-    assert answers[0] == "This one is already handled."
-    assert p.store.get(job.id).state is State.AWAITING_CHOICE
+    await on_select(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    assert answers[0] == "These pictures were replaced; pick one of the newest."
+    job = p.store.get(job.id)
+    assert job.state is State.AWAITING_CHOICE and job.picture_choice == {}
 
 
 async def test_last_batch_hides_more_and_then_says_no_more(real_pipeline, picture_search):
@@ -547,7 +546,7 @@ async def test_last_batch_hides_more_and_then_says_no_more(real_pipeline, pictur
     context = SimpleNamespace(bot=bot, bot_data={"pipeline": p})
     await on_more(tap(f"more:{job.id}")[0], context)  # picture 4, the last
     rows = keyboard_rows(bot.calls[1][2]["reply_markup"])
-    assert rows[-2:] == [[f"search:{job.id}"], [f"own:{job.id}"]]  # no More pictures
+    assert rows[-2:] == [[f"search:{job.id}", f"own:{job.id}"], [f"add:{job.id}", f"no:{job.id}"]]  # no More
 
     # A late tap on an older More button: nothing new, the buttons stay.
     bot = FakeBot()
@@ -651,15 +650,19 @@ async def test_failed_send_keeps_the_old_batch(real_pipeline, picture_search):
     assert "did not take the new pictures" in bot.sent[0][1]
 
 
-async def test_pick_during_a_search_is_held_back(real_pipeline):
-    from anki_bot.bot import on_choice
+@pytest.mark.parametrize("data", ["pick:{id}:0:1", "add:{id}"])
+async def test_pick_or_add_during_a_search_is_held_back(real_pipeline, data):
+    from anki_bot.bot import on_add, on_select
+    from anki_bot.store import State
 
     p = real_pipeline
     job = waiting_job(p)
     p.busy.add(job.id)
-    update, answers = tap(f"pick:{job.id}:0:1")
-    await on_choice(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
+    update, answers = tap(data.format(id=job.id))
+    handler = on_add if data.startswith("add") else on_select
+    await handler(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
     assert answers == ["Just a moment, still fetching…"]
+    assert p.store.get(job.id).state is State.AWAITING_CHOICE
 
 
 # --- choosing the audio (PLAN.md §14) ---
@@ -743,14 +746,15 @@ async def test_first_messages_audio_then_pictures_then_choice(real_pipeline):
     text, markup = bot.calls[3][1][1], bot.calls[3][2]["reply_markup"]
     assert "🔊 <b>la alacena</b>: ✓ 1 · al1 🇦🇷" in text and "🔊 <b>la mesa</b>: ✓ 1 · me1 🇦🇷" in text
     rows = buttons(markup)
-    assert rows[0] == [("🔊 la alacena", "noop")]
+    assert rows[0] == [("🔍 la alacena: other word…", f"aword:{job.id}:0")]
     assert [b[0] for b in rows[1]] == ["✓ 1 al1 🇦🇷", "2 al2 🇨🇱", "3 al3 🇪🇸"]
     assert rows[1][1][1] == f"aud:{job.id}:0:2"
-    assert [b[0] for b in rows[2]] == ["🔄 More audio", "🚫 No audio", "🔍 Other word…"]
-    assert rows[3] == [("🔊 la mesa", "noop")]
-    assert [b[0] for b in rows[5]] == ["🚫 No audio", "🔍 Other word…"]  # only one recording
-    assert rows[6] == [("🖼 Pictures", "noop")]
-    assert rows[7][0][1] == f"pick:{job.id}:0:1"
+    assert [b[0] for b in rows[2]] == ["🔄 More audio", "🚫 No audio"]
+    assert rows[3] == [("🔍 la mesa: other word…", f"aword:{job.id}:1")]
+    assert [b[0] for b in rows[5]] == ["🚫 No audio"]  # only one recording
+    assert rows[6][0][1] == f"pick:{job.id}:0:1"
+    assert rows[-1] == [("✅ Add", f"add:{job.id}"), ("✖️ Cancel", f"no:{job.id}")]
+    assert all(data != "noop" for row in rows for _, data in row)
 
     job = p.store.get(job.id)
     assert job.state is State.AWAITING_CHOICE and job.picker_message_id == bot.next_id
@@ -878,7 +882,8 @@ def test_choice_text_for_missing_recordings(real_pipeline):
     audio[1] = au.new_term("despensa", [], "x")
     text, markup = choice_message(p.store.update(job.id, audio=audio))
     assert "🔊 <b>la despensa</b>: No Forvo recording of “despensa”" in text
-    assert buttons(markup)[4] == [("🔍 Other word…", f"aword:{job.id}:1")]
+    assert buttons(markup)[3] == [("🔍 la despensa: other word…", f"aword:{job.id}:1")]
+    assert buttons(markup)[4][0] == ("1", f"pick:{job.id}:0:1")  # no empty row for it
     audio[1] = au.new_term("despensa", [], "x", error="Forvo daily request limit reached")
     text, _ = choice_message(p.store.update(job.id, audio=audio))
     assert "🔊 <b>la despensa</b>: no recordings (Forvo daily request limit reached)" in text
@@ -996,8 +1001,7 @@ async def test_deck_without_pictures_asks_add_or_cancel(real_pipeline, monkeypat
     await process(bot, p, job)
     await process(bot, p, other)
     name, args, kwargs = bot.calls[0]
-    assert name == "send_message" and "Add this note?" in args[1]
-    assert "Translation" not in args[1] and "picture" not in args[1].lower()
+    assert name == "send_message" and args[1] == "<b>to miss</b>\n• to miss → lookup <i>miss</i>\n\n📥 1 more waiting"
     assert keyboard_rows(kwargs["reply_markup"]) == [[f"add:{job.id}", f"no:{job.id}"]]
 
     sent = []
@@ -1005,7 +1009,7 @@ async def test_deck_without_pictures_asks_add_or_cancel(real_pipeline, monkeypat
     assert sent == ["This deck's notes have no picture."]
 
     context = SimpleNamespace(bot=bot, bot_data={"pipeline": p})
-    await on_choice(tap(f"add:{job.id}")[0], context)
+    await on_add(tap(f"add:{job.id}")[0], context)
     assert p.store.get(job.id).state is State.READY and added == [job.id]
     await on_cancel_choice(tap(f"no:{other.id}")[0], context)
     assert p.store.get(other.id).state is State.CANCELLED

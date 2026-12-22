@@ -267,16 +267,27 @@ def test_note_fields_escape_html_and_list_sounds(settings, tmp_path):
 
 
 def test_summary(tmp_path):
+    """One line, plus a warning only for something left out (PLAN.md §18.3)."""
+    from anki_bot import audio as au
+    from anki_bot.pipeline import format_waiting
+
     store = JobStore(tmp_path / "x.db")
     text = "la alacena, la despensa"
     job = store.create(1, 2, text, parse_entry(text, "es"), DECK)
     job = store.update(
         job.id, translation="cupboard, pantry", chosen_image="p.jpg",
-        warnings=["Pictures: Pexafy quota for this month is used up"],
+        warnings=["Pictures: Pexafy quota for this month is used up"],  # no longer matters
     )
     assert format_summary(job) == (
-        "✅ Added: la alacena, la despensa — cupboard, pantry · 🔊 0/2 · 🖼 yes\n"
-        "⚠️ Pictures: Pexafy quota for this month is used up"
+        "✅ Added: la alacena, la despensa → cupboard, pantry\n"
+        "⚠️ No recording for la alacena, la despensa"
+    )
+    assert format_waiting(job) == "⏳ la alacena, la despensa → cupboard, pantry: waiting for Anki"
+    # 🚫 No audio is the user's choice, not a gap; a term Forvo did not have is.
+    chosen = au.no_audio(au.new_term("alacena", [{"id": 1, "username": "a", "country": "", "sex": "", "rate": 0}], "x"))
+    job = store.update(job.id, audio=[chosen, au.new_term("despensa", [], "x")])
+    assert format_summary(job) == (
+        "✅ Added: la alacena, la despensa → cupboard, pantry\n⚠️ No recording for la despensa"
     )
     store.close()
 
@@ -775,16 +786,48 @@ async def test_media_names_are_unique_per_file(forvo_pipeline):
     assert len(names) == 50
 
 
-async def test_unusable_picture_falls_back_to_none(make_pipeline):
-    """#6: a picture that cannot be compressed still lets the tap add the note."""
+async def test_unusable_picture_is_not_selected(make_pipeline):
+    """A picture that cannot be compressed is refused at the tap; the selection stays."""
     p = make_pipeline()
     job = await enriched(p, "gato = cat")
     p.store.update(job.id, state=State.AWAITING_CHOICE)
+    assert await p.select_picture(p.store.get(job.id), 1) is None
     (p.media_dir(job.id) / "cand_0_2").write_bytes(b"not an image")
-    assert await p.choose(p.store.get(job.id), 2)
+    problem = await p.select_picture(p.store.get(job.id), 2)
+    assert problem == "Picture 2 can't be used. Pick another one."
     job = p.store.get(job.id)
-    assert job.state is State.READY and job.chosen_image is None
-    assert job.warnings[-1] == "Pictures: picture 2 could not be used, so none was added"
+    assert job.state is State.AWAITING_CHOICE and job.picture_choice["n"] == 1
+
+
+async def test_selection_survives_a_new_batch_and_replaces_its_file(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p, "gato = cat")
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    assert await p.select_picture(p.store.get(job.id), 1, 0) is None
+    first = p.store.get(job.id).picture_choice["file"]
+    # A new batch arrives: its candidates replace batch 0's files.
+    p.store.update(job.id, image_batch=1)
+    for f in p.media_dir(job.id).glob("cand_0_*"):
+        f.unlink()
+    assert await p.select_picture(p.store.get(job.id), 1, 0) == "These pictures were replaced; pick one of the newest."
+    assert p.approve(p.store.get(job.id))
+    job = p.store.get(job.id)
+    assert job.state is State.READY and job.chosen_image == first
+    assert (p.media_dir(job.id) / first).exists()
+
+
+async def test_selecting_again_deletes_the_earlier_file(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p, "gato = cat")
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    await p.select_picture(p.store.get(job.id), 1)
+    first = p.store.get(job.id).picture_choice["file"]
+    assert await p.select_picture(p.store.get(job.id), None) is None
+    assert p.store.get(job.id).picture_choice == {}
+    assert not (p.media_dir(job.id) / first).exists()
+    assert p.approve(p.store.get(job.id))
+    assert p.store.get(job.id).chosen_image is None
+    assert not p.approve(p.store.get(job.id))  # a second Add
 
 
 # --- m15: the deck's fields decide what is fetched and filled ---
@@ -818,7 +861,7 @@ async def test_deck_with_word_and_audio_only(forvo_pipeline):
     note = next(c["params"]["note"] for c in calls if c["action"] == "addNote")
     assert (note["deckName"], note["modelName"]) == ("British English", "Basic")
     assert note["fields"] == {"Front": "to miss", "Back": f"[sound:{job.audio_files[0]}]"}
-    assert format_summary(job) == "✅ Added: to miss · 🔊 1/1"
+    assert format_summary(job) == "✅ Added: to miss"
     assert {r["language"] for r in p.store.speakers()} == {"en"}
 
 

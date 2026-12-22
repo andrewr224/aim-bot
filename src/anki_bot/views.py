@@ -1,8 +1,8 @@
 """How jobs look in Telegram: the choice message, audio captions and /speakers.
 
 Pure functions: text and keyboards from a job, no sending. The choice message
-holds every button for one entry: a 🔊 block per term, then the pictures
-(PLAN.md §13–14). It is rebuilt from the job after every change.
+holds every button for one entry: a 🔊 block per term, then the pictures, then
+✅ Add / ✖️ Cancel (PLAN.md §13–14, §18). It is rebuilt from the job after every change.
 """
 
 from __future__ import annotations
@@ -25,49 +25,66 @@ TIER_TITLES = {2: "⭐⭐ Top", 1: "⭐ Liked", 0: "Neutral", -1: "▾ Disliked"
 
 
 def format_entry(entry: Entry, translation: str | None, source: str | None) -> str:
-    lines = [f"<b>Word:</b> {html.escape(entry.word)}"]
-    for term in entry.terms:
-        lines.append(f"• {html.escape(term.original)} → lookup <i>{html.escape(term.lookup)}</i>")
+    """The word in bold, → its translation and where that came from; then a lookup
+    line for each term whose article is left out of the lookups."""
+    lines = [f"<b>{html.escape(entry.word)}</b>"]
     if translation:
-        lines.append(f"<b>Translation:</b> {html.escape(translation)} <i>({source})</i>")
+        lines[0] += f" → {html.escape(translation)} <i>({source})</i>"
+    for term in entry.terms:
+        if term.lookup != term.original:
+            lines.append(f"• {html.escape(term.original)} → lookup <i>{html.escape(term.lookup)}</i>")
     return "\n".join(lines)
 
 
-# --- pictures ---
+# --- pictures (PLAN.md §18.2) ---
 
 
-def picture_rows(job_id: int, batch: int, n_candidates: int, *, more: bool) -> list[list[Button]]:
-    """[1]–[4], Skip, then More pictures (unless nothing is left) and Search for…,
-    then Use my own (PLAN.md §15.1).
+def selected_number(job: Job) -> int | None:
+    """The selected picture's button, if it is one of the pictures shown now."""
+    choice = job.picture_choice
+    if "n" in choice and choice.get("batch") == job.image_batch:
+        return choice["n"]
+    return None
+
+
+def picture_line(job: Job) -> str:
+    choice = job.picture_choice
+    if choice.get("own"):
+        return "🖼 Your picture"
+    if "n" in choice:
+        earlier = "" if selected_number(job) else " (earlier batch)"
+        return f"🖼 {choice['n']}{earlier}"
+    return "🖼 No picture"
+
+
+def tick(label: str, ticked: bool) -> str:
+    return f"✓ {label}" if ticked else label
+
+
+def picture_rows(job: Job, *, more: bool) -> list[list[Button]]:
+    """[1]–[4] and No picture, one of them ✓; then More, Search and My own.
 
     The picture buttons carry the batch number, so a late tap on an older
-    picker cannot pick a picture from the newest batch.
+    choice message cannot select a picture from the newest batch.
     """
-    rows = []
-    if n_candidates:
-        rows.append(
-            [Button(str(i), callback_data=f"pick:{job_id}:{batch}:{i}") for i in range(1, n_candidates + 1)]
-        )
-        rows.append([Button("Skip", callback_data=f"skip:{job_id}")])
-    else:
-        rows.append([Button("Skip → add without picture", callback_data=f"skip:{job_id}")])
-    search = [Button("🔍 Search for…", callback_data=f"search:{job_id}")]
+    selected = selected_number(job)
+    row = [
+        Button(tick(str(i), selected == i), callback_data=f"pick:{job.id}:{job.image_batch}:{i}")
+        for i in range(1, len(job.image_candidates) + 1)
+    ]
+    row.append(Button(tick("No picture", not job.picture_choice), callback_data=f"skip:{job.id}"))
+    actions = [Button("🔍 Search", callback_data=f"search:{job.id}")]
     if more:
-        search.insert(0, Button("🔄 More pictures", callback_data=f"more:{job_id}"))
-    rows.append(search)
-    rows.append([Button("📎 Use my own", callback_data=f"own:{job_id}")])
-    return rows
-
-
-def picker_keyboard(job_id: int, batch: int, n_candidates: int, *, more: bool) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(picture_rows(job_id, batch, n_candidates, more=more))
+        actions.insert(0, Button("🔄 More", callback_data=f"more:{job.id}"))
+    actions.append(Button(tick("📎 My own", bool(job.picture_choice.get("own"))), callback_data=f"own:{job.id}"))
+    return [row, actions]
 
 
 def add_rows(job_id: int) -> list[list[Button]]:
-    """For a deck without pictures, where no picture tap approves the note."""
+    """✅ Add, the one approval, and ✖️ Cancel: the last row of every choice message."""
     return [[
         Button("✅ Add", callback_data=f"add:{job_id}"),
-        Button("Cancel", callback_data=f"no:{job_id}"),
+        Button("✖️ Cancel", callback_data=f"no:{job_id}"),
     ]]
 
 
@@ -112,9 +129,10 @@ def audio_line(job: Job, index: int) -> str:
 
 def audio_rows(job: Job) -> list[list[Button]]:
     rows: list[list[Button]] = []
+    several = len(job.audio) > 1
     for index, term in enumerate(job.audio):
-        if len(job.audio) > 1:
-            rows.append([Button(f"🔊 {term_label(job, index)}", callback_data="noop")])
+        if several:  # the term's name heads its rows, and asks for another word
+            rows.append([Button(f"🔍 {term_label(job, index)}: other word…", callback_data=f"aword:{job.id}:{index}")])
         ids = au.shown(term)
         number = 1
         for batch in term["batches"]:
@@ -131,8 +149,10 @@ def audio_rows(job: Job) -> list[list[Button]]:
             actions.append(Button(f"👁 Show {n_hidden} hidden", callback_data=f"ahidden:{job.id}:{index}"))
         if ids:
             actions.append(Button("🚫 No audio", callback_data=f"anone:{job.id}:{index}"))
-        actions.append(Button("🔍 Other word…", callback_data=f"aword:{job.id}:{index}"))
-        rows.append(actions)
+        if not several:
+            actions.append(Button("🔍 Other word…", callback_data=f"aword:{job.id}:{index}"))
+        if actions:
+            rows.append(actions)
     return rows
 
 
@@ -147,30 +167,28 @@ def waiting_line(waiting: int) -> str:
 
 
 def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarkup]:
-    """The entry, warnings, a 🔊 line per term and the picture prompt, with every button.
+    """The entry, warnings, a 🔊 line per term, the selected picture and the count of
+    words waiting, with every button (PLAN.md §18.1). Nothing is added until ✅ Add.
 
     ``waiting`` is the number of words queued behind this one in its topic.
     """
-    text = format_entry(job.entry, job.translation, job.translation_source)
+    deck = job.deck
+    translation = job.translation if deck.has("translation") else None
+    text = format_entry(job.entry, translation, job.translation_source)
     for warning in job.warnings:
         text += f"\n⚠️ {html.escape(warning)}"
     if job.audio:
         text += "\n\n" + "\n".join(audio_line(job, i) for i in range(len(job.audio)))
-    if not job.deck.has("picture"):
-        text += waiting_line(waiting) + "\n\nAdd this note?"
-        return text, InlineKeyboardMarkup(audio_rows(job) + add_rows(job.id))
-    if job.image_query:
-        text += f"\n\nSearched: <i>{html.escape(job.image_query)}</i>"
-    has_pictures = bool(job.image_candidates)
-    text += waiting_line(waiting)
-    text += "\n\n🖼 Pick a picture:" if has_pictures else "\n\nNo pictures to show."
     rows = audio_rows(job)
-    if rows:
-        rows.append([Button("🖼 Pictures", callback_data="noop")])
-    rows += picture_rows(
-        job.id, job.image_batch, len(job.image_candidates), more=not pictures_exhausted(job)
-    )
-    return text, InlineKeyboardMarkup(rows)
+    if deck.has("picture"):
+        text += "\n\n" + picture_line(job)
+        if not job.image_candidates:
+            text += "\nNo pictures to show."
+        if job.image_query:
+            text += f"\nSearched: <i>{html.escape(job.image_query)}</i>"
+        rows += picture_rows(job, more=not pictures_exhausted(job))
+    text += waiting_line(waiting)
+    return text, InlineKeyboardMarkup(rows + add_rows(job.id))
 
 
 # --- /speakers ---

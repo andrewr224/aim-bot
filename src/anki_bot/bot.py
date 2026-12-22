@@ -43,12 +43,12 @@ from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import DeckConfig
 from .parser import HELP_TEXT, Entry, ParseError, parse_entry
-from .pipeline import DuplicateFound, Match, Pipeline, describe, format_summary
+from .pipeline import DuplicateFound, Match, Pipeline, describe, format_summary, format_waiting
 from .views import (
     audio_caption,
     choice_message,
     format_entry,  # noqa: F401  (used by tests)
-    picker_keyboard,  # noqa: F401  (used by tests)
+    selected_number,
     speakers_view,
     term_label,
 )
@@ -199,20 +199,72 @@ def deck_for_word(pipeline: Pipeline, message: Message, username: str) -> tuple[
     return None, "Send the word in the topic of its deck:\n" + "\n".join(lines)
 
 
-async def notify(bot: Bot, job: Job, text: str, **kwargs) -> bool:
+async def notify(bot: Bot, job: Job, text: str, **kwargs) -> Message | None:
     """Reply to the job's message. A Telegram failure is logged, not raised, so a
-    lost reply never stops the work around it. Returns whether it was sent."""
+    lost reply never stops the work around it. Returns the message, or None."""
     try:
-        await bot.send_message(job.chat_id, text, **place(job), **kwargs)
+        return await bot.send_message(job.chat_id, text, **place(job), **kwargs)
     except TelegramError as exc:
         log.warning("job %s: could not send a reply: %s", job.id, exc)
-        return False
-    return True
+        return None
+
+
+async def say(bot: Bot, pipeline: Pipeline, job: Job, text: str, **kwargs) -> Message | None:
+    """A notice that belongs to the word's turn: deleted with its other messages once
+    the word is done (PLAN.md §18.3)."""
+    message = await notify(bot, job, text, **kwargs)
+    if message is not None:
+        pipeline.store.add_messages(job.id, [message.message_id])
+    return message
+
+
+async def clear_messages(bot: Bot, pipeline: Pipeline, job: Job) -> None:
+    """Delete everything the bot sent for the word's turn: albums, the choice message,
+    notices and prompts. The user's message and the status line stay (PLAN.md §18.3).
+
+    Bots can only delete messages from the last 48 hours: if Telegram refuses, the
+    choice message at least loses its buttons.
+    """
+    await drop_prompts(bot, pipeline.store, job)
+    current = pipeline.store.get(job.id)
+    if current is None:
+        return
+    ids = set(current.message_ids)
+    for term in current.audio:
+        ids.update(term.get("album_ids", []))
+    if current.picker_message_id:
+        ids.add(current.picker_message_id)
+    pipeline.store.update(job.id, message_ids=[])
+    ids = sorted(ids)
+    for start in range(0, len(ids), DELETE_AT_ONCE):
+        try:
+            await bot.delete_messages(job.chat_id, ids[start:start + DELETE_AT_ONCE])
+        except TelegramError as exc:
+            log.info("job %s: could not delete its messages: %s", job.id, exc)
+            if current.picker_message_id:
+                await best_effort(
+                    bot.edit_message_reply_markup(job.chat_id, current.picker_message_id, reply_markup=None),
+                    "remove the buttons",
+                )
+
+
+async def show_status(bot: Bot, pipeline: Pipeline, job: Job, text: str) -> None:
+    """The one line a finished word leaves: it replaces the "⏳ waiting for Anki" line
+    if there is one, otherwise it is a new reply."""
+    if job.status_message_id is not None:
+        if await best_effort(
+            bot.edit_message_text(text, job.chat_id, job.status_message_id), "update the status line"
+        ):
+            return
+    message = await notify(bot, job, text)
+    if message is not None:
+        pipeline.store.update(job.id, status_message_id=message.message_id)
 
 
 # --- one word at a time (PLAN.md §17) ---
 
 FETCH_AHEAD = 3  # words fetched ahead of the current one in a topic
+DELETE_AT_ONCE = 100  # Telegram's limit for deleteMessages
 CURRENT = (State.AWAITING_CHOICE, State.CONFIRM_DUPLICATE)  # out, waiting for the user
 QUEUED = (State.RECEIVED, State.ENRICHED)  # their turn has not come yet
 
@@ -307,6 +359,7 @@ async def advance(bot: Bot, pipeline: Pipeline, chat_id: int, thread_id: int | N
                 log.exception("job %s: could not show it", head.id)
                 if store.transition(head.id, State.ENRICHED, State.FAILED, error=describe(exc)):
                     pipeline.remove_media(head.id)
+                    await clear_messages(bot, pipeline, head)
                     await notify(bot, head, f"⚠️ Something went wrong showing {head.word}: {describe(exc)}\nPlease send it again.")
             finally:
                 pipeline.busy.discard(head.id)
@@ -320,8 +373,9 @@ async def present(bot: Bot, pipeline: Pipeline, job: Job) -> None:
     nothing to approve, the add itself."""
     matches = await pipeline.check_before_picker(job)
     if matches:
-        if not await notify(
-            bot, job, format_duplicates(job.word, matches),
+        if not await say(
+            bot, pipeline,
+            job, format_duplicates(job.word, matches),
             parse_mode="HTML", reply_markup=duplicate_keyboard(job.id),
         ):
             # Ask again on the next retry rather than wait for an answer to nothing.
@@ -339,6 +393,7 @@ async def present(bot: Bot, pipeline: Pipeline, job: Job) -> None:
         log.warning("job %s: Telegram refused the picker: %s", job.id, exc)
         pipeline.store.transition(job.id, State.ENRICHED, State.FAILED, error=f"Telegram: {exc}")
         pipeline.remove_media(job.id)
+        await clear_messages(bot, pipeline, job)
         await notify(bot, job, f"⚠️ Telegram refused the pictures for {job.word} ({exc}). Please send it again.")
     except TelegramError as exc:
         # A network problem: the job stays ENRICHED and the retry loop sends it again.
@@ -383,12 +438,13 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
                 )
             except BadRequest as exc:
                 log.warning("job %s: Telegram refused the recordings: %s", job.id, exc)
+    pipeline.store.add_messages(job.id, [i for term in terms for i in term["album_ids"]])
     candidates = job.image_candidates
     warnings = list(job.warnings)
     try:
-        await send_album(bot, job, candidates, pipeline.candidate_data(job))
+        pipeline.store.add_messages(job.id, await send_album(bot, job, candidates, pipeline.candidate_data(job)))
     except BadRequest as exc:
-        # Telegram would not take the pictures (e.g. one it cannot process): offer Skip only.
+        # Telegram would not take the pictures (e.g. one it cannot process): offer No picture only.
         log.warning("job %s: Telegram refused the pictures: %s", job.id, exc)
         candidates = []
         warnings.append(f"Pictures: Telegram refused them ({exc})")
@@ -403,18 +459,22 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
     )
 
 
-async def send_album(bot: Bot, job: Job, candidates: list[dict], data: list[bytes]) -> None:
-    """The pictures, captioned 1–4. An album cannot carry buttons, so the picker follows."""
+async def send_album(bot: Bot, job: Job, candidates: list[dict], data: list[bytes]) -> list[int]:
+    """The pictures, captioned 1–4. An album cannot carry buttons, so the picker follows.
+    Returns the message ids."""
     photos = [
         InputMediaPhoto(d, caption=f"{i} · {c['source']}")
         for i, (c, d) in enumerate(zip(candidates, data, strict=True), start=1)
     ]
     if len(photos) > 1:
-        await bot.send_media_group(job.chat_id, photos, **place(job))
-    elif photos:
-        await bot.send_photo(
+        messages = await bot.send_media_group(job.chat_id, photos, **place(job))
+        return [m.message_id for m in messages]
+    if photos:
+        message = await bot.send_photo(
             job.chat_id, photos[0].media, caption=photos[0].caption, **place(job)
         )
+        return [message.message_id]
+    return []
 
 
 async def send_audio_album(
@@ -606,7 +666,7 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
         batch = await pipeline.next_pictures(job, query)
     except Exception as exc:
         log.exception("job %s: picture search failed", job.id)
-        await notify(bot, job, f"⚠️ The picture search failed: {exc}")
+        await say(bot, pipeline, job, f"⚠️ The picture search failed: {exc}")
         return
     problems = "".join(f"\n⚠️ {p}" for p in batch.problems)
     if not batch.candidates:
@@ -615,7 +675,7 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
             text = f"No pictures found for “{batch.query}”."
         else:
             text = f"No more pictures for “{batch.query}”."
-        await notify(bot, job, text + problems)
+        await say(bot, pipeline, job, text + problems)
         if batch.exhausted and not batch.new_query and job.picker_message_id:
             # Leave the other buttons, but More pictures would only say this again.
             _, markup = choice_of(pipeline, replace(job, image_paging=batch.paging))
@@ -633,14 +693,15 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
     )
     text, markup = choice_of(pipeline, shown)
     try:
-        await send_album(bot, job, batch.candidates, pipeline.candidate_data_of(job.id, batch.candidates))
+        album = await send_album(bot, job, batch.candidates, pipeline.candidate_data_of(job.id, batch.candidates))
+        pipeline.store.add_messages(job.id, album)
         picker = await bot.send_message(
             job.chat_id, text, parse_mode="HTML", reply_markup=markup, **place(job)
         )
     except TelegramError as exc:
         log.warning("job %s: could not send the new pictures: %s", job.id, exc)
         pipeline.drop_pictures(job, batch)
-        await notify(bot, job, f"⚠️ Telegram did not take the new pictures ({exc}). Try again.")
+        await say(bot, pipeline, job, f"⚠️ Telegram did not take the new pictures ({exc}). Try again.")
         return
     if pipeline.commit_pictures(job, batch, picker.message_id):
         if job.picker_message_id:
@@ -651,7 +712,7 @@ async def _show_new_pictures(bot: Bot, pipeline: Pipeline, job: Job, query: str 
         )
 
 
-# --- the user's own picture (PLAN.md §15.1): AWAITING_CHOICE → READY ---
+# --- the user's own picture (PLAN.md §15.1, §18.2): selected, AWAITING_CHOICE stays ---
 
 OWN_PROMPT_KIND = "own_picture"
 OWN_PROMPT = "Send me a GIF, photo or video for “{word}”."
@@ -723,7 +784,7 @@ def job_for_file(pipeline: Pipeline, message: Message) -> tuple[Job | None, str]
 
 
 async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A GIF, photo or video: use it for the waiting word. Sending it approves the note."""
+    """A GIF, photo or video: select it as the waiting word's picture (PLAN.md §18.2)."""
     message = update.effective_message
     pipeline: Pipeline = context.bot_data["pipeline"]
     # An album arrives as one message per item: use the first and ignore the others.
@@ -752,7 +813,7 @@ async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         file = await context.bot.get_file(attached.file_id)
         data = bytes(await file.download_as_bytearray())
-        chosen = await pipeline.choose_own(job, data)
+        chosen = await pipeline.select_own(job, data)
     except TelegramError as exc:
         log.warning("job %s: could not download the user's file: %s", job.id, exc)
         await message.reply_text("⚠️ I could not download that file from Telegram. Try again.")
@@ -764,14 +825,16 @@ async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         pipeline.busy.discard(job.id)
     if not chosen:  # cancelled while converting
         return
-    if job.picker_message_id:
-        await best_effort(
-            context.bot.edit_message_reply_markup(job.chat_id, job.picker_message_id, reply_markup=None),
-            "remove the buttons",
-        )
     await drop_prompts(context.bot, pipeline.store, job)
-    await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
-    await after_choice(context.bot, pipeline, job)
+    job = pipeline.store.get(job.id)
+    if job.picker_message_id:
+        text, markup = choice_of(pipeline, job)
+        await best_effort(
+            context.bot.edit_message_text(
+                text, job.chat_id, job.picker_message_id, parse_mode="HTML", reply_markup=markup
+            ),
+            "show the selected picture",
+        )
 
 
 # --- choosing the audio (PLAN.md §14): AWAITING_CHOICE → AWAITING_CHOICE ---
@@ -796,7 +859,7 @@ async def check_audio_tap(query, pipeline: Pipeline, job: Job | None, index: int
 
 
 async def on_track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A track button: move the tick. The picture tap still approves the note."""
+    """A track button: move the tick. ✅ Add approves the note."""
     query, pipeline, job, index, rest = audio_tap(update, context)
     if not await check_audio_tap(query, pipeline, job, index):
         return
@@ -877,7 +940,7 @@ async def run_audio_step(bot: Bot, pipeline: Pipeline, job_id: int, index: int, 
             step = await make_step(job)
         except Exception as exc:
             log.exception("job %s: fetching recordings failed", job.id)
-            await notify(bot, job, f"⚠️ Fetching the recordings failed: {exc}")
+            await say(bot, pipeline, job, f"⚠️ Fetching the recordings failed: {exc}")
             return
         warnings = "".join(f"\n⚠️ {w}" for w in step.warnings)
         word = step.term["word"]
@@ -888,7 +951,7 @@ async def run_audio_step(bot: Bot, pipeline: Pipeline, job_id: int, index: int, 
                 text = f"Forvo could not look up “{word}”."
             else:
                 text = f"No Forvo recording of “{word}”."
-            await notify(bot, job, text + warnings)
+            await say(bot, pipeline, job, text + warnings)
             return
         first = 1 if step.new_word else len(au.shown(job.audio[index])) + 1
         try:
@@ -896,8 +959,9 @@ async def run_audio_step(bot: Bot, pipeline: Pipeline, job_id: int, index: int, 
         except TelegramError as exc:
             log.warning("job %s: could not send the recordings: %s", job.id, exc)
             pipeline.drop_audio(job, step)
-            await notify(bot, job, f"⚠️ Telegram did not take the recordings ({exc}). Try again.")
+            await say(bot, pipeline, job, f"⚠️ Telegram did not take the recordings ({exc}). Try again.")
             return
+        pipeline.store.add_messages(job.id, album_ids)
         updated = pipeline.commit_audio(job, step, album_ids)
         if updated is not None:
             await replace_choice(bot, pipeline, updated)
@@ -906,41 +970,66 @@ async def run_audio_step(bot: Bot, pipeline: Pipeline, job_id: int, index: int, 
 
 
 async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A label button (🔊 term, 🖼 Pictures)."""
+    """A label button on a choice message from before milestone 18 (🔊 term, 🖼 Pictures)."""
     await best_effort(update.callback_query.answer(), "answer a label tap")
 
 
 # --- choice: AWAITING_CHOICE → READY → ADDED ---
 
 
-async def on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A tap on [1]–[4], Skip or Add: this is the approval to add the note."""
+async def on_select(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A tap on [1]–[4] or No picture: move the ✓. Nothing is added until ✅ Add (PLAN.md §18.2)."""
     query = update.callback_query
     action, job_id, *rest = query.data.split(":")
     pipeline: Pipeline = context.bot_data["pipeline"]
     job = pipeline.store.get(int(job_id))
-    if job is not None and job.id in pipeline.busy and job.state is State.AWAITING_CHOICE:
+    if job is None or job.state is not State.AWAITING_CHOICE:
+        await already_handled(query)
+        return
+    if job.id in pipeline.busy:
         await best_effort(query.answer(BUSY), "answer a tap")
         return
-
     # pick:<job>:<batch>:<n>, or pick:<job>:<n> from a picker sent before batches existed.
     number = int(rest[-1]) if action == "pick" else None
     batch = int(rest[0]) if action == "pick" and len(rest) == 2 else 0
-    if job is None or not await pipeline.choose(job, number, batch):
-        await best_effort(query.answer("This one is already handled."), "answer a repeat tap")
-        await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+    if (number is None and not job.picture_choice) or (
+        number is not None and batch == job.image_batch and selected_number(job) == number
+    ):
+        await best_effort(query.answer(), "answer the tap")  # already selected
+        return
+    pipeline.busy.add(job.id)  # an Add during the compression waits for it
+    try:
+        problem = await pipeline.select_picture(job, number, batch)
+    finally:
+        pipeline.busy.discard(job.id)
+    if problem is not None:
+        await best_effort(query.answer(problem), "answer the tap")
+        return
+    await best_effort(query.answer(), "answer the tap")
+    await refresh_choice(query, pipeline, pipeline.store.get(job.id))
+
+
+async def on_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """✅ Add: the approval. The word's messages go, and the next word comes."""
+    query = update.callback_query
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.get(int(query.data.split(":")[1]))
+    if job is not None and job.id in pipeline.busy and job.state is State.AWAITING_CHOICE:
+        await best_effort(query.answer(BUSY), "answer a tap")
+        return
+    if job is None or not pipeline.approve(job):
+        await already_handled(query)
         return
     # The choice is saved. Telegram refuses to answer a tap that arrives more than
     # ~15 s late (for example after a network drop), but the note must still be added.
     await best_effort(query.answer(), "answer the tap")
-    await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
-    await drop_prompts(context.bot, pipeline.store, job)
+    await clear_messages(context.bot, pipeline, job)
     await add_job(context.bot, pipeline, job.id, tell_if_closed=True)
     await after_choice(context.bot, pipeline, job)
 
 
 async def on_cancel_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Cancel, next to Add in a deck without pictures."""
+    """✖️ Cancel, next to ✅ Add."""
     query = update.callback_query
     pipeline: Pipeline = context.bot_data["pipeline"]
     cancelled, job = await pipeline.cancel(int(query.data.split(":")[1]))
@@ -948,9 +1037,8 @@ async def on_cancel_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await already_handled(query)
         return
     await best_effort(query.answer(), "answer the tap")
-    await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
-    await drop_prompts(context.bot, pipeline.store, job)
-    await notify(context.bot, job, f"🚫 Cancelled: {job.word}")
+    await clear_messages(context.bot, pipeline, job)
+    await show_status(context.bot, pipeline, job, f"🚫 Cancelled: {job.word}")
     await after_choice(context.bot, pipeline, job)
 
 
@@ -968,11 +1056,13 @@ async def on_duplicate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
         return
     await best_effort(query.answer(), "answer the tap")
-    await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
+    if not await best_effort(query.delete_message(), "delete the duplicate question"):
+        await best_effort(query.edit_message_reply_markup(None), "remove the buttons")
 
     job = pipeline.store.get(int(job_id))
     if new_state is State.CANCELLED:
-        await notify(context.bot, job, f"🚫 Cancelled: {job.word}")
+        await clear_messages(context.bot, pipeline, job)
+        await show_status(context.bot, pipeline, job, f"🚫 Cancelled: {job.word}")
         await after_choice(context.bot, pipeline, job)
     elif new_state is State.ENRICHED:
         # allow_duplicate is set: it is still the topic's next word, so its picker comes now.
@@ -987,23 +1077,26 @@ async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: 
         job = await pipeline.try_add(job_id)
     except DuplicateFound as exc:
         job = pipeline.store.get(job_id)
-        if not await notify(
-            bot, job, format_duplicates(job.word, exc.matches),
+        if not await say(
+            bot, pipeline, job, format_duplicates(job.word, exc.matches),
             parse_mode="HTML", reply_markup=duplicate_keyboard(job.id),
         ):
             # Ask again on the next retry rather than wait for an answer to nothing.
             pipeline.store.transition(job_id, State.CONFIRM_DUPLICATE_READY, State.READY)
         return True
     except AnkiUnavailable:
-        if tell_if_closed:
-            await notify(bot, pipeline.store.get(job_id), "⏳ Anki isn't open. The note will be added as soon as it is.")
+        job = pipeline.store.get(job_id)
+        if tell_if_closed and job.status_message_id is None:
+            await show_status(bot, pipeline, job, format_waiting(job))
         return False
     except AnkiError as exc:  # the job is FAILED; AddFailed included
         log.warning("job %s: not added: %s", job_id, exc)
-        await notify(bot, pipeline.store.get(job_id), f"⚠️ The note was not added: {exc}")
+        job = pipeline.store.get(job_id)
+        await clear_messages(bot, pipeline, job)
+        await show_status(bot, pipeline, job, f"⚠️ {job.word}: the note was not added: {exc}")
         return True
     if job is not None:
-        await notify(bot, job, format_summary(job))
+        await show_status(bot, pipeline, job, format_summary(job))
     return True
 
 
@@ -1093,7 +1186,9 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if job is None:
         text = f"There is no job #{job_id}."
     elif cancelled:
-        await drop_prompts(context.bot, pipeline.store, job)
+        await clear_messages(context.bot, pipeline, job)
+        if job.status_message_id is not None:  # the "⏳ waiting for Anki" line
+            await show_status(context.bot, pipeline, job, f"🚫 Cancelled: {job.word}")
         await after_choice(context.bot, pipeline, job)
         text = f"🚫 Cancelled #{job_id}: {job.word}"
     else:
@@ -1236,7 +1331,8 @@ def build_application(settings: Settings) -> Application:
     )
     # New messages only: editing an old caption must not send its picture again.
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & files, on_file))
-    app.add_handler(CallbackQueryHandler(on_choice, pattern=r"^(pick|skip|add):\d+"))
+    app.add_handler(CallbackQueryHandler(on_select, pattern=r"^(pick|skip):\d+"))
+    app.add_handler(CallbackQueryHandler(on_add, pattern=r"^add:\d+$"))
     app.add_handler(CallbackQueryHandler(on_cancel_choice, pattern=r"^no:\d+$"))
     app.add_handler(CallbackQueryHandler(on_more, pattern=r"^more:\d+$"))
     app.add_handler(CallbackQueryHandler(on_search, pattern=r"^search:\d+$"))

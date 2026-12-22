@@ -36,6 +36,7 @@ from .translate import PICTURE_LANGUAGE, DeepLTranslator, TranslationError, tran
 log = logging.getLogger(__name__)
 
 MAX_DUPLICATES_SHOWN = 5
+ALREADY_HANDLED = "This one is already handled."
 STALE_AFTER = timedelta(minutes=105)  # Forvo's mp3 links expire after about 2 h
 _SEARCH_SPECIALS = re.compile(r'([\\*_":])')
 _TAG = re.compile(r"<[^>]*>")
@@ -484,50 +485,46 @@ class Pipeline:
         for c in candidates:
             (folder / c["file"]).unlink(missing_ok=True)
 
-    # --- AWAITING_CHOICE → READY ---
+    # --- AWAITING_CHOICE: selecting a picture (PLAN.md §18.2) ---
 
-    async def choose(self, job: Job, number: int | None, batch: int | None = None) -> bool:
-        """Record the tap: picture ``number`` (1-based) or None for Skip.
+    async def select_picture(self, job: Job, number: int | None, batch: int | None = None) -> str | None:
+        """Select picture ``number`` (1-based) of ``batch``, or None for No picture.
 
-        ``batch`` is the picture batch the tapped picker showed; a number from an
-        older batch is refused. Returns False if the job had already left
-        AWAITING_CHOICE (a second tap) or the tap was for an older batch.
+        The picture is compressed now, so the selection survives the next batch, whose
+        arrival deletes the candidates. Returns None when done, else why not, to show.
         """
         if job.state is not State.AWAITING_CHOICE:
-            return False
-        if number is not None and batch is not None and batch != job.image_batch:
-            return False
-        if number is not None and not 1 <= number <= len(job.image_candidates):
-            return False
-        chosen = None
-        warnings = list(job.warnings)
-        if number is not None:
-            candidate = job.image_candidates[number - 1]
-            try:
-                data = (self.media_dir(job.id) / candidate["file"]).read_bytes()
-                picture = await asyncio.to_thread(
-                    compress, data, self.settings.image_max_side, self.settings.image_keep_max_kb
-                )
-                chosen = media_name("pic", job.entry.terms[0].lookup, job.id, "jpg")
-                self._save(job.id, chosen, picture)
-            except Exception as exc:
-                # Add the note without a picture rather than leave the tap doing nothing.
-                log.warning("job %s: picture %s unusable: %s", job.id, number, describe(exc))
-                chosen = None
-                warnings.append(f"Pictures: picture {number} could not be used, so none was added")
-            else:
-                log.info(
-                    "job %s: picture %s from %s, %d → %d bytes",
-                    job.id, number, candidate["source"], len(data), len(picture),
-                )
-        return self.store.transition(
-            job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen, warnings=warnings
+            return ALREADY_HANDLED
+        if number is None:
+            return None if self._set_choice(job.id, {}) else ALREADY_HANDLED
+        if batch is not None and batch != job.image_batch:
+            return "These pictures were replaced; pick one of the newest."
+        if not 1 <= number <= len(job.image_candidates):
+            return ALREADY_HANDLED
+        candidate = job.image_candidates[number - 1]
+        try:
+            data = (self.media_dir(job.id) / candidate["file"]).read_bytes()
+            picture = await asyncio.to_thread(
+                compress, data, self.settings.image_max_side, self.settings.image_keep_max_kb
+            )
+        except Exception as exc:
+            log.warning("job %s: picture %s unusable: %s", job.id, number, describe(exc))
+            return f"Picture {number} can't be used. Pick another one."
+        name = media_name("pic", job.entry.terms[0].lookup, job.id, "jpg")
+        self._save(job.id, name, picture)
+        if not self._set_choice(job.id, {"batch": job.image_batch, "n": number, "file": name}):
+            (self.media_dir(job.id) / name).unlink(missing_ok=True)
+            return ALREADY_HANDLED
+        log.info(
+            "job %s: picture %s from %s selected, %d → %d bytes",
+            job.id, number, candidate["source"], len(data), len(picture),
         )
+        return None
 
-    async def choose_own(self, job: Job, data: bytes) -> bool:
-        """Use a file the user sent as the picture; like a tap, this approves the note.
+    async def select_own(self, job: Job, data: bytes) -> bool:
+        """Select a file the user sent as the picture (PLAN.md §15.1, §18.2).
 
-        Raises MediaError if the file cannot be used: the job then keeps waiting.
+        Raises MediaError if the file cannot be used: the selection stays as it was.
         Returns False if the job left AWAITING_CHOICE meanwhile (a /cancel).
         """
         picture, ext = await media.prepare(
@@ -536,13 +533,45 @@ class Pipeline:
         current = self.store.get(job.id)
         if current is None or current.state is not State.AWAITING_CHOICE:
             return False
-        # No await from here on, so nothing can change the job in between.
-        chosen = media_name("pic", job.entry.terms[0].lookup, job.id, ext)
-        self._save(job.id, chosen, picture)
+        name = media_name("pic", job.entry.terms[0].lookup, job.id, ext)
+        self._save(job.id, name, picture)
         log.info("job %s: the user's own picture, %d → %d bytes (%s)", job.id, len(data), len(picture), ext)
-        return self.store.transition(
-            job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen
-        )
+        return self._set_choice(job.id, {"own": True, "file": name})
+
+    def _set_choice(self, job_id: int, choice: dict) -> bool:
+        """Save the selection while the job waits for Add; the earlier file is deleted."""
+        before = self.store.get(job_id)
+        if before is None or not self.store.transition(
+            job_id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, picture_choice=choice
+        ):
+            return False
+        old = before.picture_choice.get("file")
+        if old and old != choice.get("file"):
+            (self.media_dir(job_id) / old).unlink(missing_ok=True)
+        return True
+
+    # --- AWAITING_CHOICE → READY ---
+
+    def approve(self, job: Job) -> bool:
+        """✅ Add: the selected picture (if any) and the ticked audio go into the note.
+
+        Returns False if the job had already left AWAITING_CHOICE (a second tap).
+        """
+        current = self.store.get(job.id)
+        if current is None:
+            return False
+        chosen = current.picture_choice.get("file")
+        return self.store.transition(job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen)
+
+    async def choose(self, job: Job, number: int | None, batch: int | None = None) -> bool:
+        """Select picture ``number`` (None = no picture), then approve: a tap and Add."""
+        if await self.select_picture(job, number, batch) is not None:
+            return False
+        return self.approve(job)
+
+    async def choose_own(self, job: Job, data: bytes) -> bool:
+        """Select the user's own file, then approve."""
+        return await self.select_own(job, data) and self.approve(job)
 
     def approve_without_asking(self, job: Job) -> bool:
         """ENRICHED → READY for a word with nothing to approve (PLAN.md §17.3)."""
@@ -814,14 +843,35 @@ def note_fields(job: Job, picture_file: str | None, sound_files: list[str] | Non
     }
 
 
-def format_summary(job: Job) -> str:
-    text = f"✅ Added: {job.word}"
+def word_and_translation(job: Job) -> str:
+    """gato → cat (the translation only if the note has a field for it)."""
     if job.translation and job.deck.has("translation"):
-        text += f" — {job.translation}"
-    if job.deck.has("audio"):
-        text += f" · 🔊 {len(job.audio_files)}/{len(job.terms)}"
-    if job.deck.has("picture"):
-        text += f" · 🖼 {'yes' if job.chosen_image else 'no'}"
-    for warning in job.warnings:
-        text += f"\n⚠️ {warning}"
+        return f"{job.word} → {job.translation}"
+    return job.word
+
+
+def format_summary(job: Job) -> str:
+    """The line a word leaves behind once added (PLAN.md §18.3)."""
+    text = f"✅ Added: {word_and_translation(job)}"
+    missing = missing_audio(job)
+    if missing:
+        text += f"\n⚠️ No recording for {', '.join(missing)}"
     return text
+
+
+def format_waiting(job: Job) -> str:
+    """The line for a word approved while Anki is closed; edited once it is added."""
+    return f"⏳ {word_and_translation(job)}: waiting for Anki"
+
+
+def missing_audio(job: Job) -> list[str]:
+    """Terms that should have had a recording but have none. Choosing 🚫 No audio is not
+    a gap, so those are left out."""
+    if not job.deck.has("audio"):
+        return []
+    if not job.audio:  # Forvo not set up, or a job from before m12
+        return [] if job.audio_files else [original for original, _ in job.terms]
+    return [
+        job.terms[i][0] for i, term in enumerate(job.audio)
+        if not term["no_audio"] and au.ticked_file(term) is None
+    ]

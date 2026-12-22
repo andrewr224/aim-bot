@@ -8,7 +8,7 @@ from telegram.error import BadRequest, NetworkError
 
 from anki_bot import bot as bot_mod
 from anki_bot import media
-from anki_bot.bot import on_choice, on_file, on_own, on_search, on_text, retry_ready
+from anki_bot.bot import on_add, on_file, on_own, on_search, on_select, on_text, retry_ready
 from anki_bot.pipeline import Pipeline
 from anki_bot.store import JobStore, State
 from test_bot import FakeBot, anyio_backend, enriched_job, real_pipeline, tap  # noqa: F401
@@ -82,11 +82,20 @@ async def test_file_for_the_only_waiting_word(real_pipeline, added, kind, mime):
     ctx = context(p)
     await on_file(message(sent, kind, mime=mime), ctx)
     after = p.store.get(job.id)
-    assert (after.state, added, sent) == (State.READY, [job.id], [])
-    assert after.chosen_image.startswith("pic_correr_") and after.chosen_image.endswith(".webp")
-    assert (p.media_dir(job.id) / after.chosen_image).read_bytes() == b"webp:data of f"
-    assert ("edit_message_reply_markup", 50) in ctx.bot.sent  # the buttons are gone
+    # Selected, not added: ✅ Add approves it (PLAN.md §18.2).
+    assert (after.state, added, sent) == (State.AWAITING_CHOICE, [], [])
+    name = after.picture_choice["file"]
+    assert after.picture_choice["own"] and name.startswith("pic_correr_") and name.endswith(".webp")
+    assert (p.media_dir(job.id) / name).read_bytes() == b"webp:data of f"
+    ((call, args, kwargs),) = [c for c in ctx.bot.calls if c[0] == "edit_message_text"]
+    assert args[2] == 50 and "🖼 Your picture" in args[0]
+    own = [b.text for row in kwargs["reply_markup"].inline_keyboard for b in row if b.callback_data.startswith("own:")]
+    assert own == ["✓ 📎 My own"]
     assert not p.busy
+
+    await on_add(tap(f"add:{job.id}")[0], ctx)
+    after = p.store.get(job.id)
+    assert added == [job.id] and after.state is State.READY and after.chosen_image == name
 
 
 async def test_several_words_need_a_reply(real_pipeline, added):  # noqa: F811
@@ -95,8 +104,9 @@ async def test_several_words_need_a_reply(real_pipeline, added):  # noqa: F811
     await on_file(message(sent), context(p))
     assert added == [] and sent[0].startswith("Which word is this for?")
     await on_file(message(sent, reply_to=51), context(p))  # the choice message
+    assert own_picture(p, b) and not own_picture(p, a)
     await on_file(message(sent, reply_to=10), context(p))  # the word itself
-    assert added == [b.id, a.id]
+    assert own_picture(p, a)
 
 
 async def test_button_prompt_and_reply_after_restart(real_pipeline, added):  # noqa: F811
@@ -119,9 +129,13 @@ async def test_button_prompt_and_reply_after_restart(real_pipeline, added):  # n
     assert store.open_prompts(job.id) == [prompt_id]  # not answered yet
     ctx = context(again)
     await on_file(message(sent, reply_to=prompt_id), ctx)
-    assert added == [job.id]
+    assert own_picture(again, job)
     assert ("delete_message", prompt_id) in ctx.bot.sent and store.open_prompts(job.id) == []
     store.close()
+
+
+def own_picture(p, job):
+    return p.store.get(job.id).picture_choice.get("own", False)
 
 
 def deleted(ctx):
@@ -141,11 +155,11 @@ async def test_new_prompt_replaces_the_old_one(real_pipeline):  # noqa: F811
     assert len(p.store.open_prompts(job.id)) == 1 and p.store.open_prompts(other.id) == [90]
 
 
-async def test_choosing_a_picture_deletes_the_prompt(real_pipeline, added):  # noqa: F811
+async def test_add_deletes_the_prompt(real_pipeline, added):  # noqa: F811
     p, ctx = real_pipeline, context(real_pipeline)
     job = word(p, "correr = to run", 10, 50)
     p.store.add_prompt(91, job.id, "own_picture", 0)
-    await on_choice(tap(f"skip:{job.id}")[0], ctx)
+    await on_add(tap(f"add:{job.id}")[0], ctx)
     assert added == [job.id] and deleted(ctx) == [91]
 
 
@@ -205,8 +219,8 @@ async def test_album_uses_only_its_first_item(real_pipeline, added):  # noqa: F8
     ctx = context(p)
     for n in range(3):
         await on_file(message(sent, "photo", file_id=f"f{n}", group="g1"), ctx)
-    assert (added, sent) == ([job.id], [])
-    assert (p.media_dir(job.id) / p.store.get(job.id).chosen_image).read_bytes() == b"webp:data of f0"
+    assert sent == []
+    assert (p.media_dir(job.id) / p.store.get(job.id).picture_choice["file"]).read_bytes() == b"webp:data of f0"
 
 
 async def test_cancel_during_the_conversion_wins(real_pipeline, added, monkeypatch):  # noqa: F811
@@ -227,7 +241,8 @@ async def test_tap_during_the_conversion_is_held_back(real_pipeline, added):  # 
     p = real_pipeline
     job = word(p, "correr = to run", 10, 50)
     p.busy.add(job.id)
-    await on_choice(tap(f"pick:{job.id}:0:1")[0], context(p))
+    await on_select(tap(f"pick:{job.id}:0:1")[0], context(p))
+    await on_add(tap(f"add:{job.id}")[0], context(p))
     sent = []
     await on_file(message(sent), context(p))
     assert added == [] and "Still fetching" in sent[0]

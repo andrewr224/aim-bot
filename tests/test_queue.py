@@ -12,7 +12,7 @@ from anki_bot.bot import (
     cmd_cancel,
     format_queue,
     on_cancel_choice,
-    on_choice,
+    on_add,
     on_duplicate,
     queue_word,
     resume,
@@ -100,19 +100,19 @@ async def test_one_word_at_a_time_and_three_fetched_ahead(real_pipeline):  # noq
     assert states(p, jobs) == [State.AWAITING_CHOICE] + [State.ENRICHED] * 3 + [State.RECEIVED] * 2
     assert fetched == ["uno", "dos", "tres", "cuatro"]
     (text,) = choices(bot)
-    assert text.startswith("<b>Word:</b> uno") and "📥 5 more waiting" in text
+    assert text.startswith("<b>uno</b>") and "📥 5 more waiting" in text
 
 
 async def test_next_word_after_a_choice(real_pipeline, no_anki):  # noqa: F811
     p, bot = real_pipeline, FakeBot()
     fetched = fake_enrich(p)
     jobs = await send_words(bot, p, ["uno", "dos", "tres", "cuatro", "cinco"])
-    await on_choice(tap(f"skip:{jobs[0].id}")[0], ctx(bot, p))
+    await on_add(tap(f"add:{jobs[0].id}")[0], ctx(bot, p))
     await settle(p)
     assert no_anki == [jobs[0].id]
     assert states(p, jobs) == [State.ADDED, State.AWAITING_CHOICE] + [State.ENRICHED] * 3
     assert fetched == ["uno", "dos", "tres", "cuatro", "cinco"]
-    assert "<b>Word:</b> dos" in choices(bot)[-1] and "📥 3 more waiting" in choices(bot)[-1]
+    assert "<b>dos</b>" in choices(bot)[-1] and "📥 3 more waiting" in choices(bot)[-1]
 
 
 async def test_a_closed_anki_does_not_hold_up_the_queue(real_pipeline):  # noqa: F811
@@ -124,9 +124,9 @@ async def test_a_closed_anki_does_not_hold_up_the_queue(real_pipeline):  # noqa:
 
     p.try_add = closed
     jobs = await send_words(bot, p, ["uno", "dos"])
-    await on_choice(tap(f"skip:{jobs[0].id}")[0], ctx(bot, p))
+    await on_add(tap(f"add:{jobs[0].id}")[0], ctx(bot, p))
     assert states(p, jobs) == [State.READY, State.AWAITING_CHOICE]
-    assert any("Anki isn't open" in text for _, text in bot.sent)
+    assert ("send_message", "⏳ uno → x: waiting for Anki") in bot.sent
 
 
 async def test_next_word_after_cancel_button_and_command(real_pipeline):  # noqa: F811
@@ -194,7 +194,7 @@ async def test_the_duplicate_question_is_a_turn(real_pipeline, no_anki):  # noqa
     # Add anyway: the same word's picker comes next, then Cancel on a later one moves on.
     await on_duplicate(tap(f"dup_yes:{jobs[0].id}")[0], ctx(bot, p))
     assert states(p, jobs) == [State.AWAITING_CHOICE, State.ENRICHED, State.ENRICHED]
-    assert "<b>Word:</b> uno" in choices(bot)[-1]
+    assert "<b>uno</b>" in choices(bot)[-1]
 
 
 async def test_cancel_on_the_duplicate_question_moves_on(real_pipeline):  # noqa: F811
@@ -279,7 +279,8 @@ async def test_deepl_translation_still_asks(real_pipeline, no_anki):  # noqa: F8
     jobs = await send_words(bot, p, ["uno", "dos"], deck=TWO_FIELDS)
     assert states(p, jobs) == [State.AWAITING_CHOICE, State.ENRICHED]
     assert no_anki == []
-    assert "Add this note?" in choices(bot)[0]
+    markup = [kw["reply_markup"] for name, _, kw in bot.calls if name == "send_message"][0]
+    assert [b.text for b in markup.inline_keyboard[-1]] == ["✅ Add", "✖️ Cancel"]
 
 
 async def test_a_warning_means_asking(real_pipeline, no_anki):  # noqa: F811
