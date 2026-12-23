@@ -17,7 +17,7 @@ import re
 import secrets
 import shutil
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -201,18 +201,15 @@ class Pipeline:
         return self.store.get(job.id)
 
     async def _picture_query(self, job: Job, translation: str | None) -> tuple[str, list[str]]:
-        """(English words to search pictures for, warnings)."""
+        """(words to search pictures for, warnings): the translation, in whatever language
+        it is, or the English if the word has none."""
         lookup = job.entry.terms[0].lookup
         if job.deck.language == "en":
             return lookup, []
-        if job.deck.has("translation") and not job.deck.translate_to.startswith("EN"):
-            entry = replace(job.entry, translation=None)  # what the user gave is not English
-        elif translation:
+        if translation:
             return image_query(translation, lookup), []
-        else:
-            entry = job.entry
         try:
-            english, _ = await translate_entry(entry, self.translator, job.deck, PICTURE_LANGUAGE)
+            english, _ = await translate_entry(job.entry, self.translator, job.deck, PICTURE_LANGUAGE)
         except TranslationError as exc:
             # No field needs this translation, so it does not fail the job.
             return lookup, [f"Pictures: searched without a translation ({exc})"]

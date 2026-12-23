@@ -559,7 +559,7 @@ async def fetch(bot: Bot, pipeline: Pipeline, job_id: int) -> None:
         await pipeline.enrich(job)
     except TranslationError as exc:
         log.warning("job %s: translation failed: %s", job.id, exc)
-        await notify(bot, job, f"⚠️ {exc}\nResend it with the English, for example: {job.word} = …")
+        await notify(bot, job, f"⚠️ {exc}\nResend it with the translation, for example: {job.word} = …")
     except Exception:
         log.exception("job %s: fetching failed", job.id)
         job = pipeline.store.get(job.id)

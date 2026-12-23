@@ -35,8 +35,8 @@ choose:
 - the **language** of its words;
 - what goes in each **field**: the word, translation, audio, picture, several of
   them, or nothing. What no field needs is not looked up;
-- the language to **translate to** and the **speakers** to prefer, if the fields
-  need them.
+- the language to **translate to** (English, Spanish, Portuguese or Ukrainian)
+  and the **speakers** to prefer, if the fields need them.
 
 Saving creates the deck's topic and pins the settings there. The first time, it
 also creates an **📥 Inbox**, for words you have not sorted yet and messages

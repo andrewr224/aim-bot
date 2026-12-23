@@ -11,7 +11,7 @@ from anki_bot.bot import notify, on_text
 from anki_bot.config import Settings
 from anki_bot.decks import DeckConfig
 from anki_bot.parser import parse_entry
-from anki_bot.pipeline import Pipeline
+from anki_bot.pipeline import Pipeline, note_fields
 from anki_bot.setup import cmd_setup, on_setup, suggest_roles
 from anki_bot.store import JobStore, State
 from anki_bot.topics import inbox_thread, replied_message, topic_name
@@ -383,3 +383,15 @@ async def test_word_goes_to_the_deck_of_its_topic(env, monkeypatch):
 
     await notify(env.bot, jobs[-1], "hello")
     assert env.bot.calls[-1][2]["message_thread_id"] == 78
+
+
+async def test_ukrainian_as_the_translation(env):
+    await env.setup()
+    await env.tap("➕ Add a deck", "Spanish", "Picture Words (1 in this deck)", "🇪🇸 Spanish", "Next →",
+                  "Ukrainian", "Best rated")
+    assert "<b>Translate to:</b> Ukrainian" in env.text
+    await env.tap("✅ Save")
+    (deck,) = env.store.decks()
+    assert deck.config.translate_to == "UK"
+    job = env.store.update(env.job(deck, State.READY, "gato").id, translation="кіт")
+    assert note_fields(job, None)["Translation"] == "кіт"

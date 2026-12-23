@@ -63,7 +63,7 @@ class SearchResult:
 
 
 def image_query(translation: str | None, fallback: str) -> str:
-    """The first English translation, or the Spanish lookup form if there is none."""
+    """The first translation, or the lookup form if there is none."""
     first = (translation or "").split(",")[0].strip()
     return first or fallback
 

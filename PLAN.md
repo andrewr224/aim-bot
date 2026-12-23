@@ -524,7 +524,7 @@ The Tenor API closed on 2026-06-30, and KLIPY is one of its replacements. `KLIPY
 - Telegram test, milestone 13: a GIF from Telegram's search, a photo from the gallery, a short video with sound, and two words waiting at once.
 - Telegram test, milestone 14: `correr` (GIFs first), switch to photos and back, More, Search for…, then pick. Check that the card moves in Anki.
 
-## 16. Version 2: several decks (milestones 15–16, 21–22)
+## 16. Version 2: several decks (milestones 15–16, 21, 23)
 
 Milestones 1–13, 15 and 16 are done; milestone 14 (§15.3) is parked. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
 
@@ -645,7 +645,7 @@ Changing the note type in **Edit** starts the fields again.
 - **Forvo:** the language code in the URL comes from the deck's language.
 - **DeepL:** the source is the deck's language and the target is `translate_to`. Note that DeepL's target codes differ: `EN-US`/`EN-GB`, `PT-BR`/`PT-PT`. **VERIFY** the current list.
 - **Duplicate check:** whole words only, in all note types of the deck. On 2026-12-18 the substring search for `cat` in British English matched 41 notes, and the whole-word search matched 1.
-- **Picture search** is always in English: the word itself for `en`, otherwise its English translation, even if no field shows it.
+- **Picture search:** the word itself for `en`, otherwise its translation in the deck's target language (from milestone 22; before, always English). A word without a translation is searched in English, even if no field shows it.
 
 ### 16.7 Milestones
 
@@ -666,7 +666,8 @@ Changing the note type in **Edit** starts the fields again.
     - `/queue` per topic.
 
     Test with the three real decks: a Spanish word, a Portuguese word, an English word that goes to Front/Back with audio only, and one word sent in the Inbox.
-22. **End-to-end check** against the container, as in milestone 10, across all three topics. Include a list of words that goes through the queue, a word with `:` and a comment, `::`, selecting a picture then Add, Cancel, a word added without asking, the Inbox question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while words wait in a topic.
+22. **Ukrainian translations** (done 2026-12-23), as in §21.
+23. **End-to-end check** (next) against the container, as in milestone 10, across all three topics. Include a deck translated into Ukrainian, a list of words that goes through the queue, a word with `:` and a comment, `::`, selecting a picture then Add, Cancel, a word added without asking, the Inbox question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while words wait in a topic.
 
 ## 17. One word at a time (milestone 17)
 
@@ -898,7 +899,7 @@ The comment is what follows the **second** separator. With no translation, the t
 
 ## 20. Definitions and synonyms for English (milestone 20)
 
-English decks can get a definition and synonyms from Wiktionary. Spanish and Portuguese are left for later (§21). No paid service and no AI.
+English decks can get a definition and synonyms from Wiktionary. Spanish and Portuguese are left for later (§22). No paid service and no AI.
 
 ### 20.1 Source (checked 2026-12-19)
 
@@ -980,7 +981,30 @@ The numbers in the note always start at 1. The choice message keeps Wiktionary's
 
     Telegram test: `to miss` (tick the 4th and 6th meanings), `cupboard`, `colour`, `take the mickey`, and a made-up word. Check the card on the computer and in AnkiDroid.
 
-## 21. Ideas for later versions
+## 21. Ukrainian translations (milestone 22)
+
+Words can be translated into Ukrainian, chosen per deck in `/setup` → **Translate to**. Ukrainian is only a language to translate *into*: no deck holds Ukrainian words, so Forvo, articles, flags and the speaker ratings do not change.
+
+### 21.1 What already works (checked 2026-12-23)
+
+- DeepL accepts the target code `UK` with the user's key: `el gato` → `кіт`, `a geladeira` → `холодильник`, `to miss` → `пропустити`.
+- The deck's `translate_to` is stored as text, so there is no database migration.
+- Pexafy understands Ukrainian: `кіт`, `шафа` and `холодильник` found the right things. Pixabay, the fallback, mostly does not (nothing for `кіт` or `шафа`).
+
+### 21.2 Changes
+
+22. **Ukrainian translations.**
+    - `languages.py`: `("UK", "Ukrainian")` in `TARGETS`. `/setup` then offers it for every deck language, and the summary shows it.
+    - `pipeline.py`, `_picture_query`: search for the translation as it is, whatever its language. The extra DeepL request for the English goes; it stays only for a word with no translation at all.
+    - `bot.py`: "Resend it with the English" (when DeepL fails) becomes "with the translation".
+    - Tests: `/setup` offers and saves Ukrainian; the picture search uses the translation; Cyrillic in the note.
+    - README: the languages to translate into.
+
+    Telegram test: set a deck to Ukrainian with `/setup` → **Edit**, then send `el gato`, `la alacena, la despensa` and `gato = кіт`. Check the pictures fit, and the card on the computer and in AnkiDroid.
+
+A deck has one target language, as today. Words already added keep their old translation, and words already waiting keep the deck's settings from when they were sent.
+
+## 22. Ideas for later versions
 
 - **Definitions for Spanish and Portuguese:** Wiktionary through the same service explains these words in English, which mostly repeats the translation. For definitions in the language itself, rae-api.com (unofficial; 100 requests a day, 5,000 with a free key) works for Spanish words, but it had neither phrase tried. Dicionário Aberto works for Portuguese but is dated (no `geladeira`). An AI model could pick the meaning and simplify the wording, for a small cost.
 

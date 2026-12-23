@@ -878,10 +878,12 @@ async def test_no_audio_field_means_no_forvo(forvo_pipeline):
     # No translation field: translated for the search only, unless the user gave it.
     ("pt", {"F": ["word"], "B": ["picture"]}, "EN-US", "o gato", "gato-en", ["EN-US"]),
     ("pt", {"F": ["word"], "B": ["picture"]}, "EN-US", "o gato = cat", "cat", []),
-    # Translated to something other than English: a second request for the search.
-    ("pt", {"F": ["word"], "B": ["picture", "translation"]}, "ES", "o gato = el gato", "gato-en", ["EN-US"]),
+    # The translation is searched as it is, in any language.
+    ("pt", {"F": ["word"], "B": ["picture", "translation"]}, "ES", "o gato = el gato", "el gato", []),
+    ("es", {"F": ["word"], "B": ["picture", "translation"]}, "UK", "el gato = кіт", "кіт", []),
+    ("es", {"F": ["word"], "B": ["picture"]}, "EN-US", "el gato = кіт", "кіт", []),
 ])
-async def test_picture_search_is_in_english(make_pipeline, language, fields, target, text, query, targets):
+async def test_what_pictures_are_searched_for(make_pipeline, language, fields, target, text, query, targets):
     translator = RecordingTranslator()
     p = make_pipeline(translator)
     deck = DeckConfig("D", "N", language, fields, translate_to=target)

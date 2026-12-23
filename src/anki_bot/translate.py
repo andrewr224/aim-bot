@@ -14,7 +14,7 @@ from .parser import Entry
 
 log = logging.getLogger(__name__)
 
-PICTURE_LANGUAGE = "EN-US"  # pictures are always searched in English
+PICTURE_LANGUAGE = "EN-US"  # to search pictures in when a word has no translation
 
 _LEADING_ARTICLE = re.compile(r"^(?:the|a|an)\s+(?=\S)", re.IGNORECASE)
 

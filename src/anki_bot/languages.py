@@ -44,4 +44,5 @@ TARGETS = (
     ("ES-419", "Spanish (Latin American)"),
     ("PT-BR", "Portuguese (Brazilian)"),
     ("PT-PT", "Portuguese (European)"),
+    ("UK", "Ukrainian"),
 )
