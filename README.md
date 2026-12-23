@@ -128,6 +128,40 @@ seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.
 | `/cancel <id>` | Cancel a job (also clears a failed one from `/queue`) |
 | `/speakers` | The Forvo speaker ratings, with ⭐ Promote, ⛔ Block and ↺ Reset buttons |
 
+## Quick setup (Linux, Podman)
+
+The bot serves one person, on the computer where their Anki runs. Everyone needs
+their own bot token and their own copy. [Setup](#setup) explains each step.
+
+1. In Anki, install the add-on `2055492159` (AnkiConnect) and restart Anki.
+2. In Telegram, create a bot with [@BotFather](https://t.me/BotFather), and get
+   your user ID from [@userinfobot](https://t.me/userinfobot).
+3. Get the code. This folder is the one the service file expects:
+   ```sh
+   git clone https://github.com/andrewr224/aim-bot.git ~/anki-telegram-bot
+   cd ~/anki-telegram-bot
+   cp .env.example .env
+   ```
+4. Fill in `.env`. `TELEGRAM_BOT_TOKEN`, `ALLOWED_USER_ID` and `DEEPL_API_KEY`
+   are required. Without the Forvo key there is no audio, and without the Pexafy
+   and Pixabay keys no pictures. Leave the rest as it is.
+5. Build it and start it as a service:
+   ```sh
+   podman build -t anki-bot .
+   mkdir -p ~/.config/containers/systemd
+   cp deploy/anki-bot.container ~/.config/containers/systemd/
+   systemctl --user daemon-reload
+   systemctl --user start anki-bot
+   ```
+   It starts again by itself at every login.
+6. With Anki open, send your bot `/setup` and add a deck. Then send a word in
+   that deck's topic.
+
+If the bot does not answer, look at `journalctl --user -u anki-bot -n 50`.
+
+To update: `git pull`, `podman build -t anki-bot .`, then
+`systemctl --user restart anki-bot`.
+
 ## Setup
 
 You need Anki desktop, Podman (or Docker) and a Telegram account. The bot runs
