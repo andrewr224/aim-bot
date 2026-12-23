@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     picture_choice_json   TEXT NOT NULL DEFAULT '{}',
     message_ids_json      TEXT NOT NULL DEFAULT '[]',
     status_message_id     INTEGER,
+    line_number           INTEGER,
+    quote_position        INTEGER,
     state                 TEXT NOT NULL,
     error                 TEXT,
     created_at            TEXT NOT NULL,
@@ -130,6 +132,9 @@ ADDED_COLUMNS = {
     "picture_choice_json": "TEXT NOT NULL DEFAULT '{}'",
     "message_ids_json": "TEXT NOT NULL DEFAULT '[]'",
     "status_message_id": "INTEGER",
+    # PLAN.md §19.1
+    "line_number": "INTEGER",
+    "quote_position": "INTEGER",
 }
 
 
@@ -175,6 +180,10 @@ class Job:
     picture_choice: dict[str, Any]
     message_ids: list[int]  # every message the bot sent for the job, deleted once it is done
     status_message_id: int | None  # "⏳ … waiting for Anki", edited once the note is added
+    # For a word from a list (PLAN.md §19.1): its line, and where that line starts in the
+    # message in UTF-16 units, to quote it. None for a message with one word.
+    line_number: int | None
+    quote_position: int | None
     state: State
     error: str | None
     created_at: str
@@ -321,9 +330,11 @@ class JobStore:
     # --- jobs ---
 
     def create(
-        self, chat_id: int, message_id: int, raw_text: str, entry: Entry, deck: Deck, thread_id: int | None = None
+        self, chat_id: int, message_id: int, raw_text: str, entry: Entry, deck: Deck, thread_id: int | None = None,
+        *, line_number: int | None = None, quote_position: int | None = None,
     ) -> Job:
-        """``thread_id`` is the topic the word was sent in; the bot answers there."""
+        """``thread_id`` is the topic the word was sent in; the bot answers there.
+        ``raw_text`` is the word's own line, for a message with several."""
         now = _now()
         cols = _columns(
             {
@@ -335,6 +346,8 @@ class JobStore:
                 "deck_id": deck.id,
                 "deck": deck.config,
                 "thread_id": thread_id,
+                "line_number": line_number,
+                "quote_position": quote_position,
                 "state": State.RECEIVED,
                 "created_at": now,
                 "updated_at": now,
@@ -401,9 +414,11 @@ class JobStore:
         return Job.from_row(row) if row else None
 
     def find_by_word_message(self, message_id: int) -> Job | None:
-        """The job the user started with this message, if any."""
+        """The job the user started with this message, if any. A list starts several:
+        then the one shown now (AWAITING_CHOICE), else the newest."""
         row = self._db.execute(
-            "SELECT * FROM jobs WHERE message_id = ? ORDER BY id DESC LIMIT 1", (message_id,)
+            "SELECT * FROM jobs WHERE message_id = ? ORDER BY state = ? DESC, id DESC LIMIT 1",
+            (message_id, State.AWAITING_CHOICE.value),
         ).fetchone()
         return Job.from_row(row) if row else None
 

@@ -42,7 +42,7 @@ from . import media, net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import DeckConfig
-from .parser import HELP_TEXT, Entry, ParseError, parse_entry
+from .parser import HELP_TEXT, MAX_WORDS, Entry, ParsedMessage, ParseError, parse_entry, parse_message, utf16_length
 from .pipeline import DuplicateFound, Match, Pipeline, describe, format_summary, format_waiting
 from .views import (
     audio_caption,
@@ -105,8 +105,21 @@ def format_duplicates(word: str, matches: list[Match]) -> str:
     return "\n".join(lines)
 
 
+MAX_QUOTE = 1024  # Telegram's limit for a quote, in UTF-16 units
+
+
 def reply_to(job: Job) -> ReplyParameters:
-    return ReplyParameters(job.message_id, allow_sending_without_reply=True)
+    """A reply to the user's message; for a word from a list, quoting its line (§19.1)."""
+    if job.quote_position is None:
+        return ReplyParameters(job.message_id, allow_sending_without_reply=True)
+    return ReplyParameters(
+        job.message_id, quote=job.raw_text, quote_position=job.quote_position, allow_sending_without_reply=True
+    )
+
+
+def quote_refused(exc: TelegramError) -> bool:
+    """Telegram did not find the quote in the user's message (QUOTE_TEXT_INVALID and the like)."""
+    return isinstance(exc, BadRequest) and "quote" in str(exc).lower()
 
 
 def place(job: Job) -> dict:
@@ -169,16 +182,78 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if deck is None:
         await message.reply_text(problem)
         return
-    try:
-        entry = parse_entry(message.text, deck.config.language)
-    except ParseError as exc:
-        log.info("message %s: could not parse", message.message_id)
-        await message.reply_text(str(exc))
+    parsed = parse_message(message.text, deck.config.language)
+    if not parsed.several:
+        try:
+            entry = parse_entry(message.text, deck.config.language)
+        except ParseError as exc:
+            log.info("message %s: could not parse", message.message_id)
+            await message.reply_text(str(exc))
+            return
+        job = pipeline.store.create(
+            message.chat_id, message.message_id, message.text, entry, deck, message.message_thread_id
+        )
+        log.info("job %s: parsed %r (%d terms)", job.id, entry.word, len(entry.terms))
+        await queue_word(context.bot, pipeline, job)
         return
 
-    job = pipeline.store.create(message.chat_id, message.message_id, message.text, entry, deck, message.message_thread_id)
-    log.info("job %s: parsed %r (%d terms)", job.id, entry.word, len(entry.terms))
-    await queue_word(context.bot, pipeline, job)
+    # A list (PLAN.md §19.1): one job per line, each quoting its line in replies.
+    quotable = not message.entities  # a quote must match the formatting too: keep it simple
+    jobs = [
+        pipeline.store.create(
+            message.chat_id, message.message_id, line.text, line.entry, deck, message.message_thread_id,
+            line_number=line.number,
+            quote_position=line.position if quotable and utf16_length(line.text) <= MAX_QUOTE else None,
+        )
+        for line in parsed.lines
+    ]
+    log.info(
+        "message %s: %d words queued, %d unreadable lines%s", message.message_id, len(jobs),
+        len(parsed.unreadable), f", stopped at line {parsed.rest.number}" if parsed.rest else "",
+    )
+    await reply_to_list(message, parsed, quotable)
+    for job in jobs:
+        await queue_word(context.bot, pipeline, job)
+
+
+UNREADABLE_SHOWN = 10  # lines listed in the reply; it must stay under Telegram's 4096 characters
+MAX_LINE_SHOWN = 200
+
+
+def list_reply(parsed: ParsedMessage) -> str:
+    """The one reply to a list of words: how many were queued, which lines could not be
+    read, and where the rest starts if there were more than MAX_WORDS."""
+    count = len(parsed.lines)
+    lines = [f"📥 {count} word{'' if count == 1 else 's'} queued."]
+    for n, text in parsed.unreadable[:UNREADABLE_SHOWN]:
+        lines.append(f"⚠️ Couldn't read line {n}: {html.escape(text[:MAX_LINE_SHOWN])}")
+    if len(parsed.unreadable) > UNREADABLE_SHOWN:
+        lines.append(f"⚠️ …and {len(parsed.unreadable) - UNREADABLE_SHOWN} more lines I couldn't read.")
+    if parsed.rest is not None:
+        lines += [
+            f"⚠️ Only the first {MAX_WORDS} words were queued. The rest starts at line {parsed.rest.number}:",
+            f"<b>{html.escape(parsed.rest.text[:MAX_LINE_SHOWN])}</b>",
+            "Send the rest again from there.",
+        ]
+    if not count:
+        lines += ["", html.escape(HELP_TEXT)]
+    return "\n".join(lines)
+
+
+async def reply_to_list(message: Message, parsed: ParsedMessage, quotable: bool) -> None:
+    """Send list_reply, quoting the break-off line so a tap on the quote finds it."""
+    text = list_reply(parsed)
+    rest = parsed.rest
+    if rest is not None and quotable and utf16_length(rest.text) <= MAX_QUOTE:
+        quote = ReplyParameters(
+            message.message_id, quote=rest.text, quote_position=rest.position, allow_sending_without_reply=True
+        )
+        try:
+            await message.reply_text(text, parse_mode="HTML", reply_parameters=quote)
+            return
+        except TelegramError as exc:  # a refused quote, or the network: try once plainly
+            log.info("message %s: could not send the quoted reply: %s", message.message_id, exc)
+    await best_effort(message.reply_text(text, parse_mode="HTML"), "answer the list")
 
 
 def deck_for_word(pipeline: Pipeline, message: Message, username: str) -> tuple[Deck | None, str]:
@@ -205,8 +280,15 @@ async def notify(bot: Bot, job: Job, text: str, **kwargs) -> Message | None:
     try:
         return await bot.send_message(job.chat_id, text, **place(job), **kwargs)
     except TelegramError as exc:
+        if quote_refused(exc) and job.quote_position is not None:
+            return await notify(bot, without_quote(job), text, **kwargs)
         log.warning("job %s: could not send a reply: %s", job.id, exc)
         return None
+
+
+def without_quote(job: Job) -> Job:
+    log.info("job %s: Telegram refused the quote of its line; replying without it", job.id)
+    return replace(job, quote_position=None)
 
 
 async def say(bot: Bot, pipeline: Pipeline, job: Job, text: str, **kwargs) -> Message | None:
@@ -387,7 +469,14 @@ async def present(bot: Bot, pipeline: Pipeline, job: Job) -> None:
         return
 
     try:
-        await send_picker(bot, pipeline, job)
+        try:
+            await send_picker(bot, pipeline, job)
+        except BadRequest as exc:
+            if not (quote_refused(exc) and job.quote_position is not None):
+                raise
+            job = pipeline.store.update(job.id, quote_position=None)
+            log.info("job %s: Telegram refused the quote of its line; sending without it", job.id)
+            await send_picker(bot, pipeline, job)
     except BadRequest as exc:
         # Telegram will refuse it again, so retrying would only repeat the error.
         log.warning("job %s: Telegram refused the picker: %s", job.id, exc)
@@ -437,6 +526,8 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
                     bot, pipeline, job, index, term, term["batches"][0], 1
                 )
             except BadRequest as exc:
+                if quote_refused(exc):
+                    raise
                 log.warning("job %s: Telegram refused the recordings: %s", job.id, exc)
     pipeline.store.add_messages(job.id, [i for term in terms for i in term["album_ids"]])
     candidates = job.image_candidates
@@ -444,6 +535,8 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
     try:
         pipeline.store.add_messages(job.id, await send_album(bot, job, candidates, pipeline.candidate_data(job)))
     except BadRequest as exc:
+        if quote_refused(exc):
+            raise
         # Telegram would not take the pictures (e.g. one it cannot process): offer No picture only.
         log.warning("job %s: Telegram refused the pictures: %s", job.id, exc)
         candidates = []

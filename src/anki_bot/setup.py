@@ -39,7 +39,11 @@ Button = InlineKeyboardButton
 SESSION_KEY = "setup"
 MAX_CHOICES = 80  # Telegram allows 100 buttons per message
 SAMPLE_NOTES = 40  # existing notes looked at to suggest field roles
-ROLE_LABELS = {"word": "Word", "translation": "Translation", "audio": "Audio", "picture": "Picture"}
+ROLE_LABELS = {
+    "word": "Word", "translation": "Translation", "audio": "Audio", "picture": "Picture", "comment": "Comment",
+}
+ROLE_ROWS = (("word", "translation", "audio"), ("picture", "comment"))  # role buttons per field
+FIELDS_SHOWN = MAX_CHOICES // (1 + len(ROLE_ROWS[0]) + len(ROLE_ROWS[1]))  # a label and its roles each
 BEST_RATED = "Best rated"
 
 _ROLE_NAMES = {
@@ -47,6 +51,7 @@ _ROLE_NAMES = {
     "translation": re.compile(r"translation|meaning|english|traducci|tradu[cç]", re.I),
     "audio": re.compile(r"audio|sound|pronunciation", re.I),
     "picture": re.compile(r"picture|image|photo", re.I),
+    "comment": re.compile(r"comment|note|extra|info|hint|personal", re.I),
 }
 _ONLY_SOUND = re.compile(r"\s*(?:\[sound:[^\]]*\]\s*)+")
 _ONLY_IMAGE = re.compile(r"\s*(?:<[^>]*>\s*)*<img\b[^>]*>\s*(?:<[^>]*>\s*)*", re.I)
@@ -213,12 +218,13 @@ def step_view(s: Session) -> tuple[str, InlineKeyboardMarkup]:
             "Tap to switch on or off. A field with nothing is left alone."
         )
         rows = []
-        for i, name in enumerate(s.field_names[: MAX_CHOICES // 5]):
+        for i, name in enumerate(s.field_names[:FIELDS_SHOWN]):
             roles = s.fields.get(name, [])
             rows.append([Button(f"▾ {name}"[:60], callback_data="noop")])
-            rows.append([
-                Button(_tick(ROLE_LABELS[r], r in roles), callback_data=f"set:role:{i}:{r}") for r in ROLES
-            ])
+            for row in ROLE_ROWS:
+                rows.append([
+                    Button(_tick(ROLE_LABELS[r], r in roles), callback_data=f"set:role:{i}:{r}") for r in row
+                ])
         rows.append([Button("Next →", callback_data="set:next")])
     elif s.step == "target":
         text = "Translate the words into:"

@@ -47,7 +47,7 @@ la alacena, la despensa = pantry
 echar de menos
 ```
 
-Parsing rules (milestone 19 adds lists, one word per line, `:` as a second separator and a comment after a second separator, see §19):
+Parsing rules (milestone 19 added lists, one word per line, `:` as a second separator and a comment after a second separator; §19 has the full rules):
 - Split on the **first** `=`. The left side is the Spanish part and the right side is the optional English. Trim whitespace on both.
 - The Spanish part is split on `,` into **terms**, and each term is trimmed. Keep the original Spanish text exactly as typed (with articles) for the `Word` field: `la alacena, la despensa`.
 - For each term, make a **lookup form** by removing one leading article (case-insensitive): `el, la, los, las, un, una, unos, unas, lo`. Only remove it if more words follow (so `la` on its own stays `la`).
@@ -655,8 +655,8 @@ Changing the note type in **Edit** starts the fields again.
 16. **`/setup` and deck topics** (done 2026-12-18; also sends every job message to its own topic), as in §16.3–16.4: Add, Edit and Remove, topic creation with the pinned summary, and the startup and pre-add checks. Settle the VERIFY items in §16.3 first. Update the README and `.env.example`: deck settings are removed from `.env`, and the README gets the @BotFather topics step.
 17. **One word at a time** (done 2026-12-22), as in §17.
 18. **The choice message** (done 2026-12-22), as in §18.
-19. **Lists and the message format** (`:` and comments) (next), as in §19.
-20. **Definitions and synonyms for English**, as in §20.
+19. **Lists and the message format** (`:` and comments) (done 2026-12-22), as in §19.
+20. **Definitions and synonyms for English** (next), as in §20.
 21. **Several decks, one topic each**, as in §16.5:
     - topic → deck;
     - the "which deck?" question in the Inbox, and moving the word to the chosen topic;

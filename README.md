@@ -43,17 +43,33 @@ Telegram picks. Removing a deck deletes its topic, never anything in Anki.
 
 ## Sending words
 
-One entry per message: `<terms> [= <translation>]`.
+Each word is `<terms> [= <translation> [= <comment>]]`, or the same with `:`.
 
 ```
 gato
 el gato = cat
+el gato: cat: informal
+gato :: you love them
 la alacena, la despensa = pantry
 echar de menos
 ```
 
-Commas separate terms; each gets its own pronunciation. A leading article
-(or the `to` of an English verb) is kept in the note but ignored for lookups.
+- Commas separate terms; each gets its own pronunciation. A leading article
+  (or the `to` of an English verb) is kept in the note but ignored for lookups.
+- Without a translation, DeepL translates the word. For a comment without a
+  translation, double the separator: `gato :: you love them`.
+- If a line has an `=`, only `=` separates; otherwise `:` does. So use `=` when
+  the word or translation has a colon: `son las 3:00 = it's three`.
+- Parentheses are ordinary text: `How are you? (formal)` is all translation.
+
+**Comments** go to the field with the Comment role. Turn it on once per deck in
+`/setup` → **Edit** → fields. In a deck without one, the comment is left out
+and the bot warns you.
+
+**Lists.** Send several words in one message, one per line (up to 50). Blank
+lines are skipped, repeats are left out, and a line the bot can't read does not
+stop the others. The bot replies once with how many words it queued; if there
+were more than 50, it says which line to send again from.
 
 **One word at a time.** Send as many words as you like: each topic shows one
 word at a time, and the next one comes as soon as you choose (it does not wait

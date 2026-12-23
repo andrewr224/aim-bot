@@ -175,6 +175,8 @@ def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarku
     deck = job.deck
     translation = job.translation if deck.has("translation") else None
     text = format_entry(job.entry, translation, job.translation_source)
+    if job.entry.comment and deck.has("comment"):
+        text += f"\n💬 {html.escape(job.entry.comment)}"
     for warning in job.warnings:
         text += f"\n⚠️ {html.escape(warning)}"
     if job.audio:

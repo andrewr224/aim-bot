@@ -12,7 +12,8 @@ from dataclasses import asdict, dataclass
 from .config import Settings
 from .languages import LANGUAGES, Language
 
-ROLES = ("word", "translation", "audio", "picture")
+ROLES = ("word", "translation", "audio", "picture", "comment")
+V1_ROLES = ("word", "translation", "audio", "picture")  # the ones .env could set (FIELD_*)
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,7 @@ class DeckConfig:
         if settings.anki_deck is None:
             return None
         fields: dict[str, list[str]] = {}
-        for role in ROLES:
+        for role in V1_ROLES:
             fields.setdefault(getattr(settings, f"field_{role}"), []).append(role)
         return cls(
             deck=settings.anki_deck,

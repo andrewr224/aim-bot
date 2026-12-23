@@ -189,7 +189,7 @@ class Pipeline:
             image_paging=result.paging,
             seen_urls=[c.url for c in result.candidates],
             image_batch=0,
-            warnings=audio_warnings + warnings + picture_warnings(result.problems),
+            warnings=comment_warnings(job) + audio_warnings + warnings + picture_warnings(result.problems),
         )
         if not moved:  # cancelled with /cancel while fetching
             self.remove_media(job.id)
@@ -802,6 +802,13 @@ def speaker_changes(job: Job) -> list[tuple[str, int]]:
     return [(user, delta) for term in job.audio for user, delta in au.points(term).items()]
 
 
+def comment_warnings(job: Job) -> list[str]:
+    """A comment for a deck with no field for it is left out, and the user is told (§19.3)."""
+    if job.entry.comment and not job.deck.has("comment"):
+        return [f"This deck has no comment field: “{job.entry.comment}” is left out"]
+    return []
+
+
 def nothing_to_approve(job: Job) -> bool:
     """True when the user would only be tapping Add (PLAN.md §17.3): no picture or
     audio to choose, no translation from DeepL to check, and no warning to read."""
@@ -835,6 +842,7 @@ def note_fields(job: Job, picture_file: str | None, sound_files: list[str] | Non
         "translation": html.escape(job.translation or "", quote=False),
         "audio": " ".join(f"[sound:{f}]" for f in sounds),
         "picture": f'<img src="{html.escape(picture_file)}">' if picture_file else "",
+        "comment": html.escape(job.entry.comment or "", quote=False),
     }
     return {
         name: " ".join(values[role] for role in roles if values[role])
@@ -853,6 +861,8 @@ def word_and_translation(job: Job) -> str:
 def format_summary(job: Job) -> str:
     """The line a word leaves behind once added (PLAN.md §18.3)."""
     text = f"✅ Added: {word_and_translation(job)}"
+    if job.entry.comment and job.deck.has("comment"):
+        text += f" · 💬 {job.entry.comment}"
     missing = missing_audio(job)
     if missing:
         text += f"\n⚠️ No recording for {', '.join(missing)}"

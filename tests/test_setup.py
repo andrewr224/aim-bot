@@ -179,10 +179,10 @@ async def test_add_a_deck_from_start_to_topic(env):
     await env.tap("Basic (3 in this deck)")
     assert not any(b.startswith("✓") for b in env.buttons())  # the language is never guessed
     await env.tap("🇬🇧 English")
-    roles = [[b.text for b in row] for row in env.markup.inline_keyboard[:4]]
+    roles = [[b.text for b in row] for row in env.markup.inline_keyboard[:6]]
     assert roles == [
-        ["▾ Front"], ["✓ Word", "Translation", "Audio", "Picture"],
-        ["▾ Back"], ["Word", "Translation", "✓ Audio", "Picture"],  # its notes hold only sounds
+        ["▾ Front"], ["✓ Word", "Translation", "Audio"], ["Picture", "Comment"],
+        ["▾ Back"], ["Word", "Translation", "✓ Audio"], ["Picture", "Comment"],  # its notes hold only sounds
     ]
     await env.tap("Next →", "United Kingdom")
     assert "Back ← audio" in env.text and env.store.decks() == []  # nothing saved yet
@@ -325,8 +325,13 @@ async def test_anki_closed_and_old_messages(env, monkeypatch):
 def test_suggested_roles():
     names = MODELS["Picture Words"]
     assert suggest_roles(names, []) == {
-        "Word": ["word"], "Translation": ["translation"], "Pronunciation": ["audio"], "Picture": ["picture"], "Extra": []
+        "Word": ["word"], "Translation": ["translation"], "Pronunciation": ["audio"], "Picture": ["picture"],
+        "Extra": ["comment"],
     }
+    # The user's own field name (PLAN.md §19.3).
+    assert suggest_roles(["Word", "Gender, Personal Connection, Extra Info (Back side)"], [])[
+        "Gender, Personal Connection, Extra Info (Back side)"
+    ] == ["comment"]
     samples = [{"A": "gato", "B": '<div><img src="a.jpg"></div>', "C": "[sound:a.mp3] [sound:b.mp3]"}] * 2
     assert suggest_roles(["A", "B", "C"], samples) == {"A": ["word"], "B": ["picture"], "C": ["audio"]}
 
