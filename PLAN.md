@@ -667,7 +667,7 @@ Changing the note type in **Edit** starts the fields again.
 
     Test with the three real decks: a Spanish word, a Portuguese word, an English word that goes to Front/Back with audio only, and one word sent in the Inbox.
 22. **Ukrainian translations** (done 2026-12-23), as in §21.
-23. **End-to-end check** (next) against the container, as in milestone 10, across all three topics. Include a deck translated into Ukrainian, a list of words that goes through the queue, a word with `:` and a comment, `::`, selecting a picture then Add, Cancel, a word added without asking, the Inbox question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while words wait in a topic.
+23. **End-to-end check** (done 2026-12-23; the restart only in a scripted rehearsal, the rest also in Telegram) against the container, as in milestone 10, across all three topics. Include a deck translated into Ukrainian, a list of words that goes through the queue, a word with `:` and a comment, `::`, selecting a picture then Add, Cancel, a word added without asking, the Inbox question, More pictures, Search for…, choosing the audio, `/speakers`, and a restart while words wait in a topic.
 
 ## 17. One word at a time (milestone 17)
 
