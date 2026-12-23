@@ -17,8 +17,9 @@ log = logging.getLogger(__name__)
 INBOX_KEY = "inbox_thread"
 INBOX_NAME = "📥 Inbox"
 INBOX_WELCOME = (
-    "This is the Inbox: messages about the bot itself appear here.\n"
-    "Send words in the topic of their deck. /setup adds and changes decks."
+    "This is the Inbox. Send a word here and I ask which deck it is for; "
+    "to skip the question, send it in its deck's topic.\n"
+    "Messages about the bot itself appear here too. /setup adds and changes decks."
 )
 MAX_NAME = 128  # Telegram's limit for a topic name
 
@@ -91,6 +92,10 @@ async def ensure_inbox(bot: Bot, store: JobStore, chat_id: int) -> int:
         bot.send_message(chat_id, INBOX_WELCOME, message_thread_id=topic.message_thread_id), "greet in the Inbox"
     )
     return topic.message_thread_id
+
+
+def topic_link(username: str, thread_id: int) -> str:
+    return f"https://t.me/{username}/{thread_id}"
 
 
 def inbox_thread(store: JobStore) -> int | None:

@@ -17,7 +17,8 @@ from . import dictionary
 from .languages import LANGUAGES
 from .parser import Entry
 from .pipeline import pictures_exhausted
-from .store import Job
+from .store import Deck, Job
+from .topics import topic_name
 
 Button = InlineKeyboardButton
 MAX_NAME = 14  # characters of a username on a track button
@@ -256,6 +257,19 @@ def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarku
         rows += picture_rows(job, more=not pictures_exhausted(job))
     text += waiting_line(waiting)
     return text, InlineKeyboardMarkup(rows + add_rows(job.id))
+
+
+# --- the Inbox (PLAN.md §16.5) ---
+
+DECKS_PER_ROW = 2
+
+
+def deck_question(job: Job, decks: list[Deck]) -> tuple[str, InlineKeyboardMarkup]:
+    """Which deck a message sent in the Inbox is for: a button per deck, and Cancel."""
+    buttons = [Button(topic_name(d.config), callback_data=f"deck:{job.id}:{d.id}") for d in decks]
+    rows = [buttons[i:i + DECKS_PER_ROW] for i in range(0, len(buttons), DECKS_PER_ROW)]
+    rows.append([Button("✖️ Cancel", callback_data=f"no:{job.id}")])
+    return f"Which deck is <b>{html.escape(job.word)}</b> for?", InlineKeyboardMarkup(rows)
 
 
 # --- /speakers ---

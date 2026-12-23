@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from .decks import DeckConfig
-from .parser import Entry, parse_entry
+from .parser import Entry, parse_entry, parse_message
 
 
 class State(StrEnum):
+    AWAITING_DECK = "AWAITING_DECK"  # sent in the Inbox; asked which deck it is for (§16.5)
     RECEIVED = "RECEIVED"  # parsed, nothing fetched yet
     ENRICHED = "ENRICHED"  # translated, pictures on disk, picker not sent yet
     CONFIRM_DUPLICATE = "CONFIRM_DUPLICATE"  # already in Anki; asked before the picker
@@ -33,6 +34,7 @@ class State(StrEnum):
 
 
 UNFINISHED = (
+    State.AWAITING_DECK,
     State.RECEIVED,
     State.ENRICHED,
     State.CONFIRM_DUPLICATE,
@@ -156,7 +158,7 @@ class Job:
     id: int
     chat_id: int
     message_id: int  # the user's message; replies go to it
-    raw_text: str
+    raw_text: str  # the word's line; in AWAITING_DECK perhaps a whole list
     word: str
     translation: str | None
     translation_source: str | None  # "you" or "DeepL"
@@ -182,7 +184,8 @@ class Job:
     # a candidate, {"own": True, "file"} for the user's own. The file is ready to add.
     picture_choice: dict[str, Any]
     message_ids: list[int]  # every message the bot sent for the job, deleted once it is done
-    status_message_id: int | None  # "⏳ … waiting for Anki", edited once the note is added
+    # "⏳ … waiting for Anki", edited once the note is added; in AWAITING_DECK, the question.
+    status_message_id: int | None
     # For a word from a list (PLAN.md §19.1): its line, and where that line starts in the
     # message in UTF-16 units, to quote it. None for a message with one word.
     line_number: int | None
@@ -197,6 +200,9 @@ class Job:
     entry: Entry = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.state is State.AWAITING_DECK:  # perhaps a list: its first word stands for it
+            self.entry = parse_message(self.raw_text, "es").lines[0].entry
+            return
         self.entry = parse_entry(self.raw_text, self.deck.language if self.deck else "es")
 
     @classmethod
@@ -341,24 +347,52 @@ class JobStore:
     ) -> Job:
         """``thread_id`` is the topic the word was sent in; the bot answers there.
         ``raw_text`` is the word's own line, for a message with several."""
-        now = _now()
-        cols = _columns(
-            {
-                "chat_id": chat_id,
-                "message_id": message_id,
-                "raw_text": raw_text,
-                "word": entry.word,
-                "terms": [[t.original, t.lookup] for t in entry.terms],
-                "deck_id": deck.id,
-                "deck": deck.config,
-                "thread_id": thread_id,
-                "line_number": line_number,
-                "quote_position": quote_position,
-                "state": State.RECEIVED,
-                "created_at": now,
-                "updated_at": now,
-            }
+        return self._insert(
+            chat_id=chat_id, message_id=message_id, thread_id=thread_id, state=State.RECEIVED,
+            **self._word_fields(raw_text, entry, deck, line_number, quote_position),
         )
+
+    def create_without_deck(
+        self, chat_id: int, message_id: int, raw_text: str, word: str, thread_id: int | None,
+        *, line_number: int | None = None, quote_position: int | None = None,
+    ) -> Job:
+        """A word sent in the Inbox, waiting for its deck (PLAN.md §16.5). ``raw_text`` may
+        also be a whole list, for a bot with one deck; it must have a readable word, and
+        ``word`` is what to call it."""
+        return self._insert(
+            chat_id=chat_id, message_id=message_id, thread_id=thread_id, state=State.AWAITING_DECK,
+            raw_text=raw_text, word=word, line_number=line_number, quote_position=quote_position,
+        )
+
+    def give_deck(
+        self, job_id: int, message_id: int, raw_text: str, entry: Entry, deck: Deck,
+        *, line_number: int | None = None, quote_position: int | None = None,
+    ) -> bool:
+        """AWAITING_DECK → RECEIVED in the deck's topic, where ``message_id`` holds the
+        word. False if the job was no longer waiting for a deck."""
+        return self.transition(
+            job_id, State.AWAITING_DECK, State.RECEIVED,
+            message_id=message_id, thread_id=deck.thread_id, status_message_id=None,
+            **self._word_fields(raw_text, entry, deck, line_number, quote_position),
+        )
+
+    @staticmethod
+    def _word_fields(
+        raw_text: str, entry: Entry, deck: Deck, line_number: int | None, quote_position: int | None
+    ) -> dict[str, Any]:
+        return {
+            "raw_text": raw_text,
+            "word": entry.word,
+            "terms": [[t.original, t.lookup] for t in entry.terms],
+            "deck_id": deck.id,
+            "deck": deck.config,
+            "line_number": line_number,
+            "quote_position": quote_position,
+        }
+
+    def _insert(self, **fields: Any) -> Job:
+        now = _now()
+        cols = _columns({**fields, "created_at": now, "updated_at": now})
         cur = self._db.execute(
             f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
             list(cols.values()),

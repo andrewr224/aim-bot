@@ -30,6 +30,7 @@ from .topics import (
     flag,
     inbox_thread,
     is_missing_topic,
+    topic_link,
     topic_name,
 )
 
@@ -508,7 +509,7 @@ async def save(bot: Bot, pipeline: Pipeline, s: Session) -> str:
     username = (await bot.get_me()).username
     return (
         f"✅ Saved <b>{html.escape(topic_name(config))}</b>.\n"
-        f"Send its words in its topic: https://t.me/{username}/{thread}"
+        f"Send its words in its topic: {topic_link(username, thread)}"
     )
 
 

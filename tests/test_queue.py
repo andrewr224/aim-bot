@@ -380,4 +380,4 @@ def test_queue_names_jobs_without_a_deck(real_pipeline):  # noqa: F811
     b = p.store.create(1, 2, "dos", parse_entry("dos", "es"), DECK, 5)
     p.store._db.execute("UPDATE jobs SET deck_json = NULL WHERE id = ?", (a.id,))
     text = format_queue(p.store.list([State.RECEIVED]))
-    assert "<b>No deck</b>" in text and f"#{b.id} dos" in text
+    assert "<b>📥 Inbox</b>" in text and f"#{b.id} dos" in text

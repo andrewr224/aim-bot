@@ -378,8 +378,8 @@ async def test_word_goes_to_the_deck_of_its_topic(env, monkeypatch):
     store.add_deck(ENGLISH, 78)
     await send("to miss", 78)
     assert (jobs[-1].deck, jobs[-1].thread_id, jobs[-1].entry.terms[0].lookup) == (ENGLISH, 78, "miss")
-    await send("gato", 70)  # the Inbox
-    assert len(jobs) == 2 and "🇦🇷 Spanish: https://t.me/test_bot/77" in sent[-1]
+    await send("gato", 70)  # a topic of the user's own
+    assert len(jobs) == 2 and sent[-1] == "This topic isn't linked to a deck. Run /setup to add one."
 
     await notify(env.bot, jobs[-1], "hello")
     assert env.bot.calls[-1][2]["message_thread_id"] == 78

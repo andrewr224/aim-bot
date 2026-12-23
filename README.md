@@ -39,9 +39,9 @@ choose:
   need them.
 
 Saving creates the deck's topic and pins the settings there. The first time, it
-also creates an **📥 Inbox** for messages about the bot itself. Open a deck's
-topic before typing: text typed in Telegram's "All" view lands in a topic that
-Telegram picks. Removing a deck deletes its topic, never anything in Anki.
+also creates an **📥 Inbox**, for words you have not sorted yet and messages
+about the bot itself. Open a topic before typing: text typed in Telegram's "All"
+view lands in a topic that Telegram picks. Removing a deck deletes its topic, never anything in Anki.
 
 ## Sending words
 
@@ -84,6 +84,11 @@ synonyms field, a word whose translation you typed yourself (`gato = cat`) is ad
 asking. If DeepL translated it, the bot still asks **Add** / **Cancel**, so you
 can check the translation.
 
+**The Inbox.** Not in the deck's topic? Send the word in
+**📥 Inbox** and tap its deck. The bot posts it again in that deck's topic and
+carries on there, leaving a link behind. A list gets a question for each word,
+so its words can go to different decks. With only one deck, it does not ask.
+
 ## Definitions and synonyms (English)
 
 Turn them on in `/setup` → **Edit** → fields, with the **Definition** and
@@ -118,7 +123,7 @@ seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.
 |---|---|
 | `/help` | Input format and commands |
 | `/setup` | Add, change and remove decks. In a deck's topic, it opens that deck |
-| `/queue` | Jobs that are not added or cancelled yet, per topic in order, with their state and id |
+| `/queue` | Jobs that are not added or cancelled yet, in order, with their state and id. In a deck's topic, only that deck's; elsewhere, all of them by topic |
 | `/retry` | Try the notes that are waiting for Anki now, instead of within the next minute |
 | `/cancel <id>` | Cancel a job (also clears a failed one from `/queue`) |
 | `/speakers` | The Forvo speaker ratings, with ⭐ Promote, ⛔ Block and ↺ Reset buttons |

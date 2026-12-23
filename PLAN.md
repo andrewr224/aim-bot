@@ -619,7 +619,9 @@ Changing the note type in **Edit** starts the fields again.
    - On a tap (callback `deck:<job>:<deck_id>`), the bot **moves the word into that deck's topic**: it posts the user's original text there, and the job runs in that topic from then on.
    - The question in the Inbox is edited to "→ 🇪🇸 Spanish", with a link to the topic.
    - With exactly one managed deck, the bot skips the question and moves the word straight away.
-   - Each word sent in the Inbox gets its own question, so several can wait at once.
+   - Each message sent in the Inbox gets its own question, so several can wait at once.
+   - A list (§19.1) gets the usual one reply, then **a question per word**, each quoting its line, so the words can go to different decks (the user's choice, 2026-12-23). If Telegram's limit on messages stops a long list, the retry loop asks the rest. With exactly one managed deck, the list moves as a whole, as one message.
+   - If the deck's topic turns out to be deleted, the bot says so, marks the deck as without a topic, and asks again.
 3. **In a topic not linked to a deck:** the message from §16.3.
 4. **No managed decks:** "Run /setup first".
 
@@ -657,7 +659,7 @@ Changing the note type in **Edit** starts the fields again.
 18. **The choice message** (done 2026-12-22), as in §18.
 19. **Lists and the message format** (`:` and comments) (done 2026-12-22), as in §19.
 20. **Definitions and synonyms for English** (done 2026-12-23), as in §20.
-21. **Several decks, one topic each** (next), as in §16.5:
+21. **Several decks, one topic each** (done 2026-12-23), as in §16.5:
     - topic → deck;
     - the "which deck?" question in the Inbox, and moving the word to the chosen topic;
     - every job message sent to its own topic, including after a restart;

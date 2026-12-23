@@ -28,6 +28,9 @@ HELP_TEXT = (
 )
 
 
+NOT_A_WORD = "I couldn't find a word.\n\n" + HELP_TEXT
+
+
 class ParseError(ValueError):
     """The message is not a valid entry. str(error) is safe to show the user."""
 
@@ -65,7 +68,7 @@ def parse_entry(text: str, language: str) -> Entry:
         if t
     )
     if not terms:
-        raise ParseError("I couldn't find a word.\n\n" + HELP_TEXT)
+        raise ParseError(NOT_A_WORD)
 
     return Entry(
         word=word, terms=terms, translation=translation.strip() or None, comment=comment.strip() or None

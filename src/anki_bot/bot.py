@@ -10,6 +10,7 @@ import asyncio
 import html
 import logging
 import shutil
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from telegram import (
@@ -20,6 +21,7 @@ from telegram import (
     InlineKeyboardMarkup,
     InputMediaAudio,
     InputMediaPhoto,
+    LinkPreviewOptions,
     Message,
     ReplyParameters,
     Update,
@@ -42,19 +44,29 @@ from . import dictionary, media, net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import DeckConfig
-from .parser import HELP_TEXT, MAX_WORDS, Entry, ParsedMessage, ParseError, parse_entry, parse_message, utf16_length
-from .pipeline import DuplicateFound, Match, Pipeline, describe, format_summary, format_waiting
+from .parser import HELP_TEXT, MAX_WORDS, NOT_A_WORD, Entry, Line, ParsedMessage, ParseError, parse_entry, parse_message, utf16_length
+from .pipeline import ALREADY_HANDLED, DuplicateFound, Match, Pipeline, describe, format_summary, format_waiting
 from .views import (
     audio_caption,
     choice_message,
+    deck_question,
     format_entry,  # noqa: F401  (used by tests)
     selected_number,
+    shorten,
     speakers_view,
     term_label,
 )
 from .setup import cmd_setup, on_setup
 from .store import UNFINISHED, Deck, Job, JobStore, State
-from .topics import best_effort, inbox_thread, replied_message, topic_name
+from .topics import (
+    INBOX_NAME,
+    best_effort,
+    inbox_thread,
+    is_missing_topic,
+    replied_message,
+    topic_link,
+    topic_name,
+)
 from .translate import DeepLTranslator, TranslationError
 
 log = logging.getLogger(__name__)
@@ -71,6 +83,7 @@ COMMANDS = [
 ]
 
 STATE_LABELS = {
+    State.AWAITING_DECK: "waiting for its deck",
     State.RECEIVED: "waiting its turn",
     State.ENRICHED: "fetched, waiting its turn",
     State.CONFIRM_DUPLICATE: "waiting for Add anyway / Cancel",
@@ -181,9 +194,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if job is not None:
             await on_search_reply(context.bot, pipeline, job, message)
             return
-    deck, problem = deck_for_word(pipeline, message, context.bot.username)
-    if deck is None:
+    deck, problem = deck_for_word(pipeline.store, message.message_thread_id)
+    if problem:
         await message.reply_text(problem)
+        return
+    if deck is None:
+        await on_inbox_word(context.bot, pipeline, message)
         return
     parsed = parse_message(message.text, deck.config.language)
     if not parsed.several:
@@ -205,8 +221,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     jobs = [
         pipeline.store.create(
             message.chat_id, message.message_id, line.text, line.entry, deck, message.message_thread_id,
-            line_number=line.number,
-            quote_position=line.position if quotable and utf16_length(line.text) <= MAX_QUOTE else None,
+            **line_place(line, quotable),
         )
         for line in parsed.lines
     ]
@@ -214,9 +229,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "message %s: %d words queued, %d unreadable lines%s", message.message_id, len(jobs),
         len(parsed.unreadable), f", stopped at line {parsed.rest.number}" if parsed.rest else "",
     )
-    await reply_to_list(message, parsed, quotable)
+    await reply_to_list(message.reply_text, message.message_id, parsed, quotable)
     for job in jobs:
         await queue_word(context.bot, pipeline, job)
+
+
+def line_place(line: Line, quotable: bool) -> dict[str, int | None]:
+    """Where a list's line is in its message, for the store."""
+    fits = quotable and utf16_length(line.text) <= MAX_QUOTE
+    return {"line_number": line.number, "quote_position": line.position if fits else None}
 
 
 UNREADABLE_SHOWN = 10  # lines listed in the reply; it must stay under Telegram's 4096 characters
@@ -243,26 +264,29 @@ def list_reply(parsed: ParsedMessage) -> str:
     return "\n".join(lines)
 
 
-async def reply_to_list(message: Message, parsed: ParsedMessage, quotable: bool) -> None:
-    """Send list_reply, quoting the break-off line so a tap on the quote finds it."""
+async def reply_to_list(
+    send: Callable[..., Awaitable], message_id: int, parsed: ParsedMessage, quotable: bool
+) -> None:
+    """Send list_reply, quoting the break-off line so a tap on the quote finds it.
+    ``send`` sends a text to the topic of the list, which is message ``message_id``."""
     text = list_reply(parsed)
     rest = parsed.rest
     if rest is not None and quotable and utf16_length(rest.text) <= MAX_QUOTE:
         quote = ReplyParameters(
-            message.message_id, quote=rest.text, quote_position=rest.position, allow_sending_without_reply=True
+            message_id, quote=rest.text, quote_position=rest.position, allow_sending_without_reply=True
         )
         try:
-            await message.reply_text(text, parse_mode="HTML", reply_parameters=quote)
+            await send(text, parse_mode="HTML", reply_parameters=quote)
             return
         except TelegramError as exc:  # a refused quote, or the network: try once plainly
-            log.info("message %s: could not send the quoted reply: %s", message.message_id, exc)
-    await best_effort(message.reply_text(text, parse_mode="HTML"), "answer the list")
+            log.info("message %s: could not send the quoted reply: %s", message_id, exc)
+    await best_effort(send(text, parse_mode="HTML"), "answer the list")
 
 
-def deck_for_word(pipeline: Pipeline, message: Message, username: str) -> tuple[Deck | None, str]:
-    """(the deck a new word is for, or None; what to tell the user if None)."""
-    store = pipeline.store
-    deck = store.deck_by_thread(message.message_thread_id)
+def deck_for_word(store: JobStore, thread_id: int | None) -> tuple[Deck | None, str]:
+    """(the deck a new word is for, what to tell the user instead). Neither means the
+    word was sent in the Inbox (PLAN.md §16.5)."""
+    deck = store.deck_by_thread(thread_id)
     if deck is not None:
         return deck, ""
     decks = store.decks()
@@ -270,11 +294,162 @@ def deck_for_word(pipeline: Pipeline, message: Message, username: str) -> tuple[
         return None, "No deck is set up yet. Run /setup first."
     if len(decks) == 1 and decks[0].thread_id is None:
         return decks[0], ""  # the deck from version 1, before it gets its topic
-    lines = [
-        f"{topic_name(d.config)}: " + (f"https://t.me/{username}/{d.thread_id}" if d.thread_id else "no topic yet, see /setup")
-        for d in decks
+    if thread_id is not None and thread_id != inbox_thread(store):
+        return None, "This topic isn't linked to a deck. Run /setup to add one."
+    if not decks_with_topic(store):
+        return None, "No deck has a topic. Run /setup, edit a deck and save it to create one."
+    return None, ""
+
+
+# --- the Inbox (PLAN.md §16.5): AWAITING_DECK → RECEIVED in the deck's topic ---
+
+NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+MAX_NAME_SHOWN = 100  # characters of a word in the question
+
+
+def decks_with_topic(store: JobStore) -> list[Deck]:
+    return [deck for deck in store.decks() if deck.thread_id is not None]
+
+
+async def on_inbox_word(bot: Bot, pipeline: Pipeline, message: Message) -> None:
+    """A word sent in the Inbox: ask for its deck. A list gets a question per word. With
+    only one deck there is nothing to ask, and the message moves there as a whole."""
+    parsed = parse_message(message.text, "es")  # what can be read does not depend on the language
+    if not parsed.lines:
+        if parsed.several:
+            await message.reply_text(list_reply(parsed), parse_mode="HTML")
+        else:
+            await message.reply_text(NOT_A_WORD)
+        return
+    store = pipeline.store
+    log.info("message %s: %d word(s) in the Inbox", message.message_id, len(parsed.lines))
+
+    def create(text: str, word: str, **line) -> Job:
+        return store.create_without_deck(
+            message.chat_id, message.message_id, text, word, message.message_thread_id, **line
+        )
+
+    decks = store.decks()
+    if len(decks) == 1:
+        word = shorten(parsed.lines[0].entry.word, MAX_NAME_SHOWN)
+        if len(parsed.lines) > 1:
+            word += f" + {len(parsed.lines) - 1} more"
+        job = create(message.text.strip(), word)  # stripped, as Telegram will keep it
+        if await move_to_deck(bot, pipeline, job, decks[0]) is not None:
+            await ask_deck(bot, pipeline, job.id)
+        return
+
+    quotable = not message.entities
+    jobs = [
+        create(
+            line.text, shorten(line.entry.word, MAX_NAME_SHOWN),
+            **(line_place(line, quotable) if parsed.several else {}),
+        )
+        for line in parsed.lines
     ]
-    return None, "Send the word in the topic of its deck:\n" + "\n".join(lines)
+    if parsed.several:
+        await reply_to_list(message.reply_text, message.message_id, parsed, quotable)
+    await ask_decks(bot, pipeline, jobs)
+
+
+async def ask_decks(bot: Bot, pipeline: Pipeline, jobs: list[Job]) -> None:
+    """Ask for each word in turn, stopping at the first Telegram does not take (a long
+    list can reach its limit on messages): the retry loop asks the rest."""
+    for job in jobs:
+        if not await ask_deck(bot, pipeline, job.id):
+            break
+
+
+async def ask_deck(bot: Bot, pipeline: Pipeline, job_id: int) -> bool:
+    """Send the question, unless it is out already. False if Telegram did not take it."""
+    job = pipeline.store.get(job_id)
+    if job is None or job.state is not State.AWAITING_DECK or job.status_message_id or job.id in pipeline.busy:
+        return True
+    pipeline.busy.add(job.id)  # so the retry loop does not ask at the same time
+    try:
+        text, markup = deck_question(job, decks_with_topic(pipeline.store))
+        question = await notify(bot, job, text, parse_mode="HTML", reply_markup=markup)
+        if question is not None:
+            pipeline.store.update(job.id, status_message_id=question.message_id)
+        return question is not None
+    finally:
+        pipeline.busy.discard(job.id)
+
+
+async def on_deck(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The answer to "Which deck is … for?"."""
+    query = update.callback_query
+    _, job_id, deck_id = query.data.split(":")
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    store = pipeline.store
+    job = store.get(int(job_id))
+    if job is None or job.state is not State.AWAITING_DECK:
+        await already_handled(query)
+        return
+    if job.id in pipeline.busy:
+        await best_effort(query.answer(BUSY), "answer a tap")
+        return
+    deck = store.deck(int(deck_id))
+    if deck is None or deck.thread_id is None:
+        problem = "That deck is no longer set up, or has no topic. See /setup."
+    else:
+        problem = await move_to_deck(context.bot, pipeline, job, deck)
+    if problem is None:
+        await best_effort(query.answer(), "answer the tap")
+        return
+    await best_effort(query.answer(problem, show_alert=True), "answer the tap")
+    text, markup = deck_question(job, decks_with_topic(store))  # the decks may have changed
+    await best_effort(query.edit_message_text(text, parse_mode="HTML", reply_markup=markup), "ask again")
+
+
+async def move_to_deck(bot: Bot, pipeline: Pipeline, job: Job, deck: Deck) -> str | None:
+    """Post the message in the deck's topic and queue its words there, leaving a link in
+    the Inbox. Returns None, or, if nothing was moved, a problem to tell the user."""
+    store = pipeline.store
+    pipeline.busy.add(job.id)
+    try:
+        posted = await bot.send_message(
+            job.chat_id, job.raw_text, message_thread_id=deck.thread_id, link_preview_options=NO_PREVIEW
+        )
+    except TelegramError as exc:
+        log.warning("job %s: could not move it to %r: %s", job.id, deck.config.deck, exc)
+        if is_missing_topic(exc):
+            store.update_deck(deck.id, deck.config, None)
+            return "That deck's topic was deleted. Run /setup, edit the deck and save it to create it again."
+        return "Telegram did not take the word. Try again in a moment."
+    finally:
+        pipeline.busy.discard(job.id)
+
+    parsed = parse_message(job.raw_text, deck.config.language)
+    first, *others = parsed.lines
+    # No await from here until every word is stored, so nothing sees half a list.
+    if not store.give_deck(
+        job.id, posted.message_id, first.text if parsed.several else job.raw_text, first.entry, deck,
+        **(line_place(first, True) if parsed.several else {}),
+    ):  # cancelled while it was being posted
+        await best_effort(bot.delete_message(job.chat_id, posted.message_id), "delete the moved word")
+        return ALREADY_HANDLED
+    jobs = [store.get(job.id)] + [
+        store.create(
+            job.chat_id, posted.message_id, line.text, line.entry, deck, deck.thread_id, **line_place(line, True)
+        )
+        for line in others
+    ]
+    log.info("job %s: moved to %r with %d word(s)", job.id, deck.config.deck, len(jobs))
+
+    link = f'<a href="{topic_link(bot.username, deck.thread_id)}">{html.escape(topic_name(deck.config))}</a>'
+    await show_status(  # in the Inbox: ``job`` still has its place and question
+        bot, pipeline, job, f"{html.escape(job.word)} → {link}", keep=False,
+        parse_mode="HTML", link_preview_options=NO_PREVIEW,
+    )
+    if parsed.several:
+        def send(text: str, **kwargs) -> Awaitable:
+            return bot.send_message(job.chat_id, text, message_thread_id=deck.thread_id, **kwargs)
+
+        await reply_to_list(send, posted.message_id, parsed, True)
+    for moved in jobs:
+        await queue_word(bot, pipeline, moved)
+    return None
 
 
 async def notify(bot: Bot, job: Job, text: str, **kwargs) -> Message | None:
@@ -333,16 +508,17 @@ async def clear_messages(bot: Bot, pipeline: Pipeline, job: Job) -> None:
                 )
 
 
-async def show_status(bot: Bot, pipeline: Pipeline, job: Job, text: str) -> None:
-    """The one line a finished word leaves: it replaces the "⏳ waiting for Anki" line
-    if there is one, otherwise it is a new reply."""
+async def show_status(bot: Bot, pipeline: Pipeline, job: Job, text: str, *, keep: bool = True, **kwargs) -> None:
+    """The one line a finished word leaves: it replaces the "⏳ waiting for Anki" line (or
+    the Inbox's question) if there is one, otherwise it is a new reply. ``keep``
+    remembers the new one, to edit it later."""
     if job.status_message_id is not None:
         if await best_effort(
-            bot.edit_message_text(text, job.chat_id, job.status_message_id), "update the status line"
+            bot.edit_message_text(text, job.chat_id, job.status_message_id, **kwargs), "update the status line"
         ):
             return
-    message = await notify(bot, job, text)
-    if message is not None:
+    message = await notify(bot, job, text, **kwargs)
+    if message is not None and keep:
         pipeline.store.update(job.id, status_message_id=message.message_id)
 
 
@@ -1204,7 +1380,7 @@ async def on_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def on_cancel_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """✖️ Cancel, next to ✅ Add."""
+    """✖️ Cancel, next to ✅ Add, and under the Inbox's question."""
     query = update.callback_query
     pipeline: Pipeline = context.bot_data["pipeline"]
     cancelled, job = await pipeline.cancel(int(query.data.split(":")[1]))
@@ -1284,6 +1460,8 @@ async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> tuple[int, bool]:
     pipeline: Pipeline = context.bot_data["pipeline"]
     for job in pipeline.store.jobs_with_stale_prompts():
         await drop_prompts(context.bot, pipeline.store, job)
+    # Only those whose question was never sent.
+    await ask_decks(context.bot, pipeline, pipeline.store.list([State.AWAITING_DECK]))
     for chat_id, thread_id in pipeline.store.topics_with(QUEUED):
         try:
             await advance(context.bot, pipeline, chat_id, thread_id)
@@ -1304,9 +1482,10 @@ async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> tuple[int, bool]:
 # --- commands (PLAN.md §8) ---
 
 
-def format_queue(jobs: list[Job]) -> str:
+def format_queue(jobs: list[Job], inbox: int | None = None) -> str:
     """Jobs by topic: the current word, the words waiting their turn in order
-    (numbered), then the rest (waiting for Anki, failed). PLAN.md §17.4."""
+    (numbered), then the rest (waiting for Anki, failed). PLAN.md §17.4.
+    ``inbox`` is the Inbox's thread."""
     if not jobs:
         return "Nothing in the queue."
     lines = ["<b>Queue</b>"]
@@ -1316,8 +1495,9 @@ def format_queue(jobs: list[Job]) -> str:
     rank = {**dict.fromkeys(CURRENT, 0), **dict.fromkeys(QUEUED, 1)}
     for topic_jobs in topics.values():
         if len(topics) > 1:
-            deck = topic_jobs[0].deck
-            lines.append(f"\n<b>{html.escape(topic_name(deck) if deck else 'No deck')}</b>")
+            first = topic_jobs[0]
+            in_inbox = first.deck is None or (inbox is not None and first.thread_id == inbox)
+            lines.append(f"\n<b>{html.escape(INBOX_NAME if in_inbox else topic_name(first.deck))}</b>")
         ordered = sorted(topic_jobs, key=lambda j: (rank.get(j.state, 2), j.id))
         place_in_line = 0
         for job in ordered:
@@ -1333,9 +1513,13 @@ def format_queue(jobs: list[Job]) -> str:
 
 
 async def cmd_queue(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    pipeline: Pipeline = context.bot_data["pipeline"]
-    jobs = pipeline.store.list([*UNFINISHED, State.FAILED])
-    await update.effective_message.reply_text(format_queue(jobs), parse_mode="HTML")
+    """In a deck's topic, that topic's jobs; anywhere else, all of them."""
+    message = update.effective_message
+    store = context.bot_data["pipeline"].store
+    jobs = store.list([*UNFINISHED, State.FAILED])
+    if store.deck_by_thread(message.message_thread_id) is not None:
+        jobs = [job for job in jobs if job.thread_id == message.message_thread_id]
+    await message.reply_text(format_queue(jobs, inbox_thread(store)), parse_mode="HTML")
 
 
 async def cmd_retry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1417,7 +1601,7 @@ async def resume(context: ContextTypes.DEFAULT_TYPE) -> None:
         except Exception:
             log.exception("topic %s/%s: could not resume", chat_id, thread_id)
     waiting = pipeline.store.list(
-        [State.CONFIRM_DUPLICATE, State.AWAITING_CHOICE, State.READY, State.CONFIRM_DUPLICATE_READY]
+        [State.AWAITING_DECK, State.CONFIRM_DUPLICATE, State.AWAITING_CHOICE, State.READY, State.CONFIRM_DUPLICATE_READY]
     )
     if waiting:
         log.info("%d job(s) waiting for an answer or for Anki", len(waiting))
@@ -1508,6 +1692,7 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & files, on_file))
     app.add_handler(CallbackQueryHandler(on_select, pattern=r"^(pick|skip):\d+"))
     app.add_handler(CallbackQueryHandler(on_add, pattern=r"^add:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_deck, pattern=r"^deck:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_cancel_choice, pattern=r"^no:\d+$"))
     app.add_handler(CallbackQueryHandler(on_more, pattern=r"^more:\d+$"))
     app.add_handler(CallbackQueryHandler(on_search, pattern=r"^search:\d+$"))
