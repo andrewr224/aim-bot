@@ -1,0 +1,401 @@
+{
+ "word": "color",
+ "entries": [
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "(uncountable) The spectral composition of visible light.",
+     "tags": [
+      "uncountable"
+     ],
+     "synonyms": [
+      "blee"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "A subset thereof:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(countable) A particular set of visible spectral compositions, perceived or named as a class.",
+       "tags": [
+        "countable"
+       ],
+       "synonyms": [
+        "hue",
+        "blee"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(uncountable) Hue as opposed to achromatic colors (black, white and grays).",
+       "tags": [
+        "uncountable"
+       ],
+       "synonyms": [
+        "hue",
+        "shade",
+        "blee"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "These hues as used in color television or films, color photographs, etc (as opposed to the shades of grey used in black-and-white television).",
+       "tags": [
+        "countable",
+        "uncountable"
+       ],
+       "synonyms": [
+        "color television"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(heraldry) Any of the standard dark tinctures used in a coat of arms, including azure, gules, sable, and vert.",
+       "tags": [
+        "countable",
+        "uncountable"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "A paint.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(uncountable) Human skin tone, especially as an indicator of race or ethnicity.",
+     "tags": [
+      "uncountable"
+     ],
+     "synonyms": [
+      "complexion",
+      "ethnicity",
+      "race"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(medicine) Skin color, noted as normal, jaundiced, cyanotic, flush, mottled, pale, or ashen as part of the skin signs assessment.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A flushed appearance of blood in the face; redness of complexion.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(figuratively) Richness of expression; detail or flavour that is likely to generate interest or enjoyment.",
+     "tags": [
+      "countable",
+      "figuratively",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A standard, flag, or insignia:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(in the plural) A standard or banner.",
+       "tags": [
+        "countable",
+        "in plural",
+        "uncountable"
+       ],
+       "synonyms": [
+        "banner",
+        "standard"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(in the plural) The flag of a nation or team.",
+       "tags": [
+        "countable",
+        "in plural",
+        "uncountable"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(in the plural) Gang insignia.",
+       "tags": [
+        "countable",
+        "in plural",
+        "uncountable"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(in the plural) An award for sporting achievement, particularly within a school or university.",
+     "tags": [
+      "countable",
+      "in plural",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(military, in the plural) The morning ceremony of raising the flag.",
+     "tags": [
+      "countable",
+      "in plural",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(physics) A property of quarks, with three values called red, green, and blue, which they can exchange by passing gluons; color charge.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(finance, uncountable) A third-order measure of derivative price sensitivity, expressed as the rate of change of gamma with respect to time, or equivalently the rate of change of charm with respect to changes in the underlying asset price.",
+     "tags": [
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(typography) The relative lightness or darkness of a mass of written or printed text on a page. (See type color on Wikipedia.Wikipedia )",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(snooker) Any of the colored balls excluding the reds.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A front or facade; an ostensible truth actually false; pretext.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "An appearance of right or authority; color of law.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(mining) Gold, particles of gold found when prospecting.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(professional wrestling slang) To bleed, either through injury or blading. Usually prefaced with \"get\".",
+     "tags": [
+      "countable",
+      "slang",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(music) Timbre, often in relation to orchestration.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(linguistics) The quality of a particular vowel sound.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": [
+    "colour",
+    "DgammaDtime",
+    "gamma decay",
+    "blee",
+    "color",
+    "hue",
+    "shade",
+    "tincture",
+    "tint"
+   ]
+  },
+  {
+   "partOfSpeech": "adjective",
+   "senses": [
+    {
+     "definition": "Conveying color, as opposed to shades of gray.",
+     "tags": [
+      "US",
+      "not comparable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "verb",
+   "senses": [
+    {
+     "definition": "(transitive) To give something color.",
+     "tags": [
+      "US",
+      "transitive"
+     ],
+     "synonyms": [
+      "dye",
+      "paint",
+      "stain",
+      "shade",
+      "tinge",
+      "tint"
+     ],
+     "subsenses": [
+      {
+       "definition": "(transitive) To cause (a pipe, especially a meerschaum) to take on a brown or black color, by smoking.",
+       "tags": [
+        "US",
+        "transitive"
+       ],
+       "synonyms": [
+        "dye",
+        "paint",
+        "stain",
+        "shade",
+        "tinge",
+        "tint"
+       ],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(intransitive) To apply colors to the areas within the boundaries of a line drawing using colored markers or crayons.",
+     "tags": [
+      "US",
+      "intransitive"
+     ],
+     "synonyms": [
+      "color in"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(of a person or their face) To become red through increased blood flow.",
+     "tags": [
+      "US"
+     ],
+     "synonyms": [
+      "blush"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "To affect without completely changing.",
+     "tags": [
+      "US"
+     ],
+     "synonyms": [
+      "affect",
+      "influence"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(informal) To attribute a quality to; to portray (as).",
+     "tags": [
+      "US",
+      "informal"
+     ],
+     "synonyms": [
+      "call"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(mathematics, graph theory) To assign colors to the vertices of a graph (or the regions of a map) so that no two vertices connected by an edge (regions sharing a border) have the same color.",
+     "tags": [
+      "US"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(linguistics, usually of a phoneme) To affect the quality of a speech sound, especially a vowel.",
+     "tags": [
+      "US",
+      "usually"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  }
+ ],
+ "source": {
+  "url": "https://en.wiktionary.org/wiki/color",
+  "license": {
+   "name": "CC BY-SA 4.0",
+   "url": "https://creativecommons.org/licenses/by-sa/4.0/"
+  }
+ }
+}

@@ -24,12 +24,12 @@ from pathlib import Path
 import httpx
 
 from . import audio as au
-from . import forvo, media
+from . import dictionary, forvo, media
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
-from .decks import DeckConfig
+from .decks import ENGLISH_ROLES, DeckConfig
 from .images import SearchResult, compress, find_candidates, image_query
-from .parser import slugify
+from .parser import lookup_form, slugify
 from .store import UNFINISHED, Job, JobStore, State
 from .translate import PICTURE_LANGUAGE, DeepLTranslator, TranslationError, translate_entry
 
@@ -156,9 +156,11 @@ class Pipeline:
 
         Any error marks the job FAILED and is raised again: TranslationError when
         DeepL fails, anything else for an unexpected problem.
-        Forvo needs no translation, so it runs alongside translation and the image search.
+        Forvo and the dictionary need no translation, so they run alongside translation
+        and the image search.
         """
         audio_task = asyncio.create_task(self.fetch_audio(job))
+        meanings_task = asyncio.create_task(self.fetch_meanings(job))
         try:
             # A translation the user gave is kept even if no field takes it.
             translation, source = job.entry.translation, "you"
@@ -170,12 +172,14 @@ class Pipeline:
                 result = await self._search(query)
             candidates = self._save_candidates(job.id, 0, result)
             audio_terms, audio_warnings = await audio_task
+            meanings = await meanings_task
         except Exception as exc:
             error = str(exc) if isinstance(exc, TranslationError) else describe(exc)
             self.store.transition(job.id, State.RECEIVED, State.FAILED, error=error)
             raise
         finally:
             audio_task.cancel()  # no-op when it finished
+            meanings_task.cancel()
         moved = self.store.transition(
             job.id,
             State.RECEIVED,
@@ -184,6 +188,7 @@ class Pipeline:
             translation_source=source,
             audio=audio_terms,
             audio_files=audio_files_of(audio_terms),
+            meanings=meanings,
             image_candidates=candidates,
             image_query=query,
             image_paging=result.paging,
@@ -401,6 +406,47 @@ class Pipeline:
             job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE,
             audio=terms, audio_files=audio_files_of(terms), **fields,
         )
+
+    # --- meanings and synonyms (PLAN.md §20) ---
+
+    async def fetch_meanings(self, job: Job) -> dict:
+        """The meanings of the first term, or {} if no field takes them. Never raises: a
+        failed lookup is shown in the choice message, and the word can still be added."""
+        if not job.deck.needs_dictionary:
+            return {}
+        return await self._look_up(job, job.entry.terms[0].original)
+
+    async def _look_up(self, job: Job, text: str) -> dict:
+        text = " ".join(text.replace("’", "'").split())  # phones type a curly apostrophe
+        word = lookup_form(text, "en")
+        article = text.split()[0] if word != text else ""
+        try:
+            meanings = await dictionary.look_up(self.http, word, article)
+        except dictionary.DictionaryError as exc:
+            log.warning("job %s: meanings of %r: %s", job.id, word, exc)
+            return dictionary.failed(word, str(exc))
+        except Exception as exc:  # never let the dictionary sink the job
+            log.warning("job %s: meanings of %r: %s", job.id, word, describe(exc))
+            return dictionary.failed(word, "the lookup failed unexpectedly")
+        log.info("job %s: %d meaning(s) of %r (as %r)", job.id, len(meanings["senses"]), word, meanings["found_as"])
+        return meanings
+
+    async def meanings_other_word(self, job: Job, text: str) -> tuple[Job | None, dict]:
+        """Look another word up. Returns (the updated job, what was found); the job is
+        None, and keeps its meanings, if nothing was found or it left AWAITING_CHOICE."""
+        found = await self._look_up(job, text)
+        if not found["senses"]:
+            return None, found
+        found["no_synonyms"] = job.meanings.get("no_synonyms", False)
+        return self.set_meanings(job, found), found
+
+    def set_meanings(self, job: Job, meanings: dict | None) -> Job | None:
+        """Save a tick, More meanings or the synonyms switch. None if it no longer applies."""
+        if meanings is None or not self.store.transition(
+            job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, meanings=meanings
+        ):
+            return None
+        return self.store.get(job.id)
 
     def _save(self, job_id: int, name: str, data: bytes) -> None:
         """Write a media file, creating the folder (a /cancel may have just removed it)."""
@@ -810,10 +856,10 @@ def comment_warnings(job: Job) -> list[str]:
 
 
 def nothing_to_approve(job: Job) -> bool:
-    """True when the user would only be tapping Add (PLAN.md §17.3): no picture or
-    audio to choose, no translation from DeepL to check, and no warning to read."""
+    """True when the user would only be tapping Add (PLAN.md §17.3): no picture,
+    audio or meaning to choose, no translation from DeepL to check, and no warning to read."""
     deck = job.deck
-    if deck.has("picture") or deck.has("audio"):
+    if deck.has("picture") or deck.has("audio") or deck.needs_dictionary:
         return False
     if deck.has("translation") and job.translation_source != "you":
         return False
@@ -834,7 +880,8 @@ def note_fields(job: Job, picture_file: str | None, sound_files: list[str] | Non
 
     Anki fields are HTML, so the text is escaped. ``picture_file`` and ``sound_files``
     are the names Anki stored the media under. One [sound:] per term; Anki plays them
-    one after another.
+    one after another. Definitions and synonyms start on their own line in a field
+    they share.
     """
     sounds = job.audio_files if sound_files is None else sound_files
     values = {
@@ -843,12 +890,27 @@ def note_fields(job: Job, picture_file: str | None, sound_files: list[str] | Non
         "audio": " ".join(f"[sound:{f}]" for f in sounds),
         "picture": f'<img src="{html.escape(picture_file)}">' if picture_file else "",
         "comment": html.escape(job.entry.comment or "", quote=False),
+        "definition": html_lines(dictionary.definition_lines(job.meanings)),
+        "synonyms": html_lines(dictionary.synonym_lines(job.meanings)),
     }
+
+    def join(roles: list[str]) -> str:
+        text = ""
+        for role in roles:
+            if values[role]:
+                gap = "<br>" if role in ENGLISH_ROLES else " "
+                text += (gap if text else "") + values[role]
+        return text
+
     return {
-        name: " ".join(values[role] for role in roles if values[role])
+        name: join(roles)
         for name, roles in job.deck.fields.items()
         if roles
     }
+
+
+def html_lines(lines: list[str]) -> str:
+    return "<br>".join(html.escape(line, quote=False) for line in lines)
 
 
 def word_and_translation(job: Job) -> str:

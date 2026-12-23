@@ -1,0 +1,1130 @@
+{
+ "word": "go",
+ "entries": [
+  {
+   "partOfSpeech": "verb",
+   "senses": [
+    {
+     "definition": "To move, either physically or in an abstract sense:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive) To move through space (especially to or through a place). (May be used of tangible things such as people or cars, or intangible things such as moods or information.)",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To move or travel through time (either literally—in a fictional or hypothetical situation in which time travel is possible—or in one's mind or knowledge of the historical record). (See also go back.)",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To navigate (to a file or folder on a computer, a site on the internet, a memory, etc.).",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "To move (a particular distance, or in a particular fashion).",
+       "tags": [],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To move or travel in order to do something, or to do something while moving.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To leave; to move away.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross",
+        "depart",
+        "leave",
+        "exit",
+        "go away",
+        "go out"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "To follow or proceed according to (a course or path).",
+       "tags": [],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "To travel or pass along.",
+       "tags": [],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(obsolete, intransitive) To walk; to travel on one's feet.",
+       "tags": [
+        "intransitive",
+        "obsolete"
+       ],
+       "synonyms": [
+        "move",
+        "fare",
+        "tread",
+        "draw",
+        "drift",
+        "wend",
+        "cross"
+       ],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(intransitive, chiefly of a machine) To work or function (properly); to move or perform (as required).",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [
+      "function",
+      "work",
+      "operate",
+      "run"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To start; to begin (an action or process).",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To take a turn, especially in a game.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [
+      "move",
+      "make one's move",
+      "take one’s turn"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To attend.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To proceed:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive) To proceed (often in a specified manner, indicating the perceived quality of an event or state).",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive, colloquial, with another verb, sometimes linked by and) To proceed (especially to do something foolish).",
+       "tags": [
+        "colloquial",
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(intransitive) To extend along.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To extend (from one point in time or space to another).",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To lead (to a place); to give access (to).",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To become, move to or come to (a state, position, situation)",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(copulative, rather informal, followed by an adjective) To become (often used with colors and negative states).",
+       "tags": [
+        "copulative"
+       ],
+       "synonyms": [
+        "become",
+        "get",
+        "turn",
+        "come",
+        "fall",
+        "grow",
+        "wax"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "To move to (a position or state).",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "To come (to a certain condition or state).",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "To assume the obligation or function of; to be, to serve as.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive, copulative) To continuously or habitually be in a state.",
+     "tags": [
+      "copulative",
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To turn out, to result; to come to (a certain result).",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To tend (toward a result).",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To contribute to a (specified) end product or result.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To pass, to be used up:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive, of time) To elapse, to pass; to slip away. (Compare go by.)",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To end or disappear. (Compare go away.)",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "disappear",
+        "vanish",
+        "go away",
+        "end",
+        "dissipate"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To be spent or used up.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(intransitive) To die.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [
+      "assume room temperature",
+      "auger in",
+      "be called home",
+      "be gathered to one's fathers",
+      "be like the the One",
+      "be no more",
+      "be with Jesus",
+      "be with the Lord",
+      "bite the big one",
+      "bite the biscuit",
+      "bite the dust",
+      "buy the farm",
+      "buy it",
+      "cark it",
+      "cash in",
+      "cash in one's chips",
+      "check out",
+      "close one's eyes for the last time",
+      "code",
+      "conk out",
+      "croak",
+      "cross over",
+      "cross the Great Divide",
+      "cross the Styx",
+      "darken",
+      "decease",
+      "decompose",
+      "dematerialize",
+      "depart",
+      "disincarnate",
+      "draw one's last breath",
+      "drop off the hooks",
+      "exit",
+      "expire",
+      "fall off the twig",
+      "flatline",
+      "forfare",
+      "give one's all",
+      "give up the ghost",
+      "go for a burton",
+      "go out",
+      "go over to the majority",
+      "go the way of all flesh",
+      "go the way of the dinosaurs",
+      "go the way of the dodo",
+      "go the way of the dodo bird",
+      "go to glory",
+      "go to one's reward",
+      "go west",
+      "hand in one's checks",
+      "hand in one's dinner pail",
+      "hop the twig",
+      "join the choir invisible",
+      "keel over",
+      "kick the bucket",
+      "kick off",
+      "knock off",
+      "liquidate",
+      "lose the number of one's mess",
+      "meet one's doom",
+      "meet one's end",
+      "meet one's maker",
+      "pass",
+      "pass away",
+      "pass in one's checks",
+      "pass in one's marble",
+      "pass on",
+      "pass over",
+      "pass the river",
+      "pay nature's debt",
+      "pay the debt of nature",
+      "peg out",
+      "perish",
+      "pop off",
+      "pop one's clogs",
+      "push up daisies",
+      "shuffle off this mortal coil",
+      "sink",
+      "sleep with one's fathers",
+      "slip away",
+      "snuff it",
+      "succumb",
+      "take a dirt nap",
+      "turn up one's toes",
+      "yield up the ghost"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive, cricket) To be lost or out:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive, cricket, of a wicket) To be lost.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive, cricket, of a batsman) To be out.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "To break down or apart:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive) To collapse or give way, to break apart.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "crumble",
+        "collapse",
+        "disintegrate",
+        "give way"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To break down or decay.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(intransitive) To be sold.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To be discarded or disposed of.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To be given, especially to be assigned or allotted.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, intransitive) To survive or get by; to last or persist for a stated length of time.",
+     "tags": [
+      "intransitive",
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, sports) To have a certain record.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To be authoritative, accepted, or valid:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive) Of an opinion or instruction, to have (final) authority; to be authoritative.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To be accepted.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To be valid or applicable.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "To say (something), to make a sound:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(transitive, colloquial) To say (something, aloud or to oneself).",
+       "tags": [
+        "colloquial",
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To make the (specified) sound.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To sound; to make a noise.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "To be expressed or composed (a certain way).",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To resort (to).",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To apply or subject oneself to:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "To apply oneself; to undertake; to have as one's goal or intention. (Compare be going to.)",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To make an effort, to subject oneself (to something).",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To work (through or over), especially mentally.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "To fit (in a place, or together with something):",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive, often followed by a preposition) To fit.",
+       "tags": [
+        "intransitive",
+        "often"
+       ],
+       "synonyms": [
+        "fit",
+        "pass",
+        "stretch",
+        "come",
+        "make it"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To be compatible, especially of colors or food and drink.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "harmonize"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To belong (somewhere).",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [
+        "belong",
+        "have a place"
+       ],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive, snooker) Of a ball, to be capable of being potted, not having its path to the pocket obstructed by other balls.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(intransitive) To date.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [
+      "go out",
+      "date",
+      "see"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To (begin to) date or have sex with (a particular race).",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To attack:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive) To fight or attack.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive, obsolete, US, slang) To fight.",
+       "tags": [
+        "US",
+        "obsolete",
+        "slang",
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive, Australian slang) To attack.",
+       "tags": [
+        "Australian",
+        "slang",
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(in phrases with 'as') Used to express how some category of things generally is, as a reference for, contrast to, or comparison with, a particular example.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To take (a particular part or share); to participate in to the extent of.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To yield or weigh.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, intransitive) To offer, bid or bet an amount; to pay; to sell for.",
+     "tags": [
+      "intransitive",
+      "transitive"
+     ],
+     "synonyms": [
+      "go for"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, colloquial) To enjoy. (Compare go for.)",
+     "tags": [
+      "colloquial",
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive, colloquial) To go to the toilet; to urinate or defecate.",
+     "tags": [
+      "colloquial",
+      "intransitive"
+     ],
+     "synonyms": [
+      "break the seal",
+      "hit the head",
+      "micturate",
+      "pass water",
+      "pee",
+      "piddle",
+      "piss",
+      "slash",
+      "take a leak",
+      "take a piss",
+      "take a whiz",
+      "tinkle",
+      "urinate",
+      "void",
+      "wee",
+      "wee wee",
+      "widdle",
+      "whiz",
+      "boo-boo",
+      "cack",
+      "choke a darkie",
+      "crap",
+      "defecate",
+      "do one's ease",
+      "ease oneself",
+      "do a number two",
+      "do one's easement",
+      "drite",
+      "drop a bomb",
+      "drop a chalupa",
+      "drop a deuce",
+      "drop anchor",
+      "drop the kids off at the pool",
+      "dung",
+      "excrementize",
+      "feceate",
+      "have a shit",
+      "move one's bowels",
+      "pinch a loaf",
+      "pinch one off",
+      "poo",
+      "pooh",
+      "poop",
+      "sharn",
+      "shart",
+      "shiss",
+      "shit",
+      "shite",
+      "stool",
+      "take a dump",
+      "take a shit",
+      "take a crap",
+      "take the Browns to the Super Bowl",
+      "uncoil",
+      "void one's bowels"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(imperative) Expressing encouragement or approval.",
+     "tags": [
+      "imperative"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(UK, especially MLE, Australia, Singapore, intransitive, colloquial) Clipping of go to the.",
+     "tags": [
+      "Australia",
+      "Multicultural London English",
+      "Singapore",
+      "UK",
+      "abbreviation",
+      "alt of",
+      "clipping",
+      "colloquial",
+      "especially",
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive, colloquial, euphemistic) To fight, usually with the fists.",
+     "tags": [
+      "colloquial",
+      "euphemistic",
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive, usually followed by with) To pass (a specified time) in gestation; to be pregnant.",
+     "tags": [
+      "intransitive",
+      "usually"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "(uncommon) The act of going.",
+     "tags": [
+      "countable",
+      "uncommon",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A turn at something, or in something (e.g. a game).",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [
+      "stint",
+      "turn",
+      "move",
+      "turn"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "An attempt, a try.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [
+      "attempt",
+      "bash",
+      "shot",
+      "stab",
+      "try"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "A period of activity.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A time; an experience.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(slang, dated) A circumstance or occurrence; an incident, often unexpected.",
+     "tags": [
+      "countable",
+      "dated",
+      "slang",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "An approval or permission to do something, or that which has been approved.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [
+      "green light"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "An act; the working or operation.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(dated) The fashion or mode.",
+     "tags": [
+      "countable",
+      "dated",
+      "uncountable"
+     ],
+     "synonyms": [
+      "mode",
+      "style",
+      "trend"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(dated) Noisy merriment.",
+     "tags": [
+      "countable",
+      "dated",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(slang, archaic) A glass of spirits; a quantity of spirits.",
+     "tags": [
+      "archaic",
+      "countable",
+      "slang",
+      "uncountable"
+     ],
+     "synonyms": [
+      "gage",
+      "measure"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(dated) A portion",
+     "tags": [
+      "countable",
+      "dated",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(uncountable) Power of going or doing; energy; vitality; perseverance.",
+     "tags": [
+      "uncountable"
+     ],
+     "synonyms": [
+      "energy",
+      "flair",
+      "liveliness",
+      "perseverance",
+      "pizzazz",
+      "spirit",
+      "verve",
+      "vigour",
+      "vim",
+      "vitality",
+      "zest"
+     ],
+     "subsenses": []
+    },
+    {
+     "definition": "(cribbage) The situation where a player cannot play a card which will not carry the aggregate count above thirty-one.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(obsolete, British slang) A dandy; a fashionable person.",
+     "tags": [
+      "British",
+      "countable",
+      "obsolete",
+      "slang",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "adjective",
+   "senses": [
+    {
+     "definition": "(postpositive, chiefly military and space flight) Working correctly and ready to commence operation; approved and able to be put into action.",
+     "tags": [
+      "not comparable",
+      "postpositional"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "(board games) A strategic board game, originally from China and today also popular in Japan and Korea, in which two players (black and white) attempt to control the largest area of the board with their counters.",
+     "tags": [
+      "uncountable"
+     ],
+     "synonyms": [
+      "weiqi",
+      "baduk"
+     ],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  }
+ ],
+ "source": {
+  "url": "https://en.wiktionary.org/wiki/go",
+  "license": {
+   "name": "CC BY-SA 4.0",
+   "url": "https://creativecommons.org/licenses/by-sa/4.0/"
+  }
+ }
+}

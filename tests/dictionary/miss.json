@@ -1,0 +1,251 @@
+{
+ "word": "miss",
+ "entries": [
+  {
+   "partOfSpeech": "verb",
+   "senses": [
+    {
+     "definition": "(ambitransitive, physical) To fail to hit, catch, grasp, etc.",
+     "tags": [
+      "ambitransitive",
+      "physical"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(ambitransitive, physical) To avoid hitting.",
+     "tags": [
+      "ambitransitive",
+      "physical"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To fail to achieve or attain.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To fail to experience, attend, partake, take advantage of, etc.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To avoid or escape.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To become aware of the loss or absence of; to feel the want or need of, sometimes with regret; to feel sadness at the absence of somebody or something.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To fail to understand.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To fail to notice; to have a shortcoming of perception; overlook.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To be too late to connect with or meet something or someone (a means of transportation, a deadline, etc.).",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, mostly continuous tenses) To be wanting; to lack something that should be present (see also adjectival missing).",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, slang, African-American Vernacular) To spare someone of something unwanted or undesirable.",
+     "tags": [
+      "slang",
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(poker, said of a card) To fail to help the hand of a player.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(sports) To fail to score (a goal).",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive, obsolete) To go wrong; to err.",
+     "tags": [
+      "intransitive",
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive, obsolete) To be absent, deficient, or wanting.",
+     "tags": [
+      "intransitive",
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "A failure to physically hit.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A failure to obtain or accomplish something; a failure to succeed.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "An act of avoidance (usually used with the verb give).",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(informal) Someone or something whose loss or absence is felt.",
+     "tags": [
+      "informal"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(computing) The situation where an item is not found in a cache and therefore needs to be explicitly loaded.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(snooker) A foul shot that fails to hit the target ball, where the player has, in the referee's judgement, not made every effort to play a legal shot; in addition to conceding points for the foul, the player can be made to play the shot again.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(obsolete) Error, fault; misdeed, wrongdoing, sin.",
+     "tags": [
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(obsolete) Hurt or harm from a mistake or accident.",
+     "tags": [
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(obsolete) Loss, lack want; hence, the feeling of loss.",
+     "tags": [
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "Alternative spelling of Miss when used as a term of address or title of respect.",
+     "tags": [
+      "alt of",
+      "alternative",
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "An unmarried woman; a girl.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A kept woman; a mistress.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(card games) In the game of three-card loo, an extra hand, dealt on the table, which may be substituted for the hand dealt to a player.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  }
+ ],
+ "source": {
+  "url": "https://en.wiktionary.org/wiki/miss",
+  "license": {
+   "name": "CC BY-SA 4.0",
+   "url": "https://creativecommons.org/licenses/by-sa/4.0/"
+  }
+ }
+}

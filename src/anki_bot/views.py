@@ -1,8 +1,8 @@
 """How jobs look in Telegram: the choice message, audio captions and /speakers.
 
 Pure functions: text and keyboards from a job, no sending. The choice message
-holds every button for one entry: a 🔊 block per term, then the pictures, then
-✅ Add / ✖️ Cancel (PLAN.md §13–14, §18). It is rebuilt from the job after every change.
+holds every button for one entry: a 🔊 block per term, the 📖 meanings, the pictures, then
+✅ Add / ✖️ Cancel (PLAN.md §13–14, §18, §20). It is rebuilt from the job after every change.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import sqlite3
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from . import audio as au
+from . import dictionary
 from .languages import LANGUAGES
 from .parser import Entry
 from .pipeline import pictures_exhausted
@@ -156,6 +157,67 @@ def audio_rows(job: Job) -> list[list[Button]]:
     return rows
 
 
+# --- meanings (PLAN.md §20.3) ---
+
+MEANINGS_LENGTH = 2400  # characters for all the meanings; a message holds 4096
+SYNONYMS_LENGTH = 300
+COMMENT_LENGTH = 500
+
+
+def shorten(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip(" ,;.") + "…"
+
+
+def meanings_text(job: Job) -> str:
+    """📖 the word, its numbered meanings (✓ = ticked) and the synonyms the note would get."""
+    state = job.meanings
+    head = f"📖 <b>{html.escape(state['word'])}</b>"
+    if state["error"]:
+        return f"{head}\n⚠️ No meanings: {html.escape(state['error'])}"
+    if not state["senses"]:
+        return f"{head}\n⚠️ Not found in Wiktionary"
+    if state["found_as"].casefold() != state["word"].casefold():
+        head += f" → <i>{html.escape(state['found_as'])}</i>"
+    lines = [head]
+    senses = dictionary.shown(state)
+    limit = max(30, min(110, MEANINGS_LENGTH // len(senses) - 20))  # less room each as more are shown
+    for i, sense in enumerate(senses):
+        parts = [str(i + 1), sense["pos"], shorten(sense["text"], limit)]
+        lines.append(tick(html.escape(" · ".join(p for p in parts if p)), i in state["ticked"]))
+    if job.deck.has("synonyms"):
+        lines.append(f"Synonyms: {html.escape(shorten(synonyms_text(state), SYNONYMS_LENGTH))}")
+    return "\n".join(lines)
+
+
+def synonyms_text(state: dict) -> str:
+    """In one line, with the numbers shown above rather than the note's."""
+    if state["no_synonyms"]:
+        return "left out"
+    numbered = len(state["ticked"]) > 1
+    return "; ".join(
+        (f"{state['ticked'][n] + 1}: " if numbered and n is not None else "") + ", ".join(words)
+        for n, words in dictionary.synonym_groups(state)
+    ) or "none"
+
+
+def meaning_rows(job: Job) -> list[list[Button]]:
+    state = job.meanings
+    ticks = [
+        Button(tick(str(n), n - 1 in state["ticked"]), callback_data=f"mean:{job.id}:{n}")
+        for n in range(1, len(dictionary.shown(state)) + 1)
+    ]
+    rows = [ticks[i:i + dictionary.BATCH] for i in range(0, len(ticks), dictionary.BATCH)]
+    actions = []
+    if dictionary.has_more(state):
+        actions.append(Button("🔄 More meanings", callback_data=f"mmore:{job.id}"))
+    # 📖 rather than 🔍, to tell it from the audio's Other word… in the same message.
+    actions.append(Button("📖 Other word…", callback_data=f"mword:{job.id}"))
+    rows.append(actions)
+    if job.deck.has("synonyms") and (state["no_synonyms"] or dictionary.synonym_groups(state)):
+        rows.append([Button(tick("🚫 No synonyms", state["no_synonyms"]), callback_data=f"msyn:{job.id}")])
+    return rows
+
+
 # --- the choice message ---
 
 
@@ -167,8 +229,8 @@ def waiting_line(waiting: int) -> str:
 
 
 def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarkup]:
-    """The entry, warnings, a 🔊 line per term, the selected picture and the count of
-    words waiting, with every button (PLAN.md §18.1). Nothing is added until ✅ Add.
+    """The entry, warnings, a 🔊 line per term, the meanings, the selected picture and the
+    count of words waiting, with every button (PLAN.md §18.1). Nothing is added until ✅ Add.
 
     ``waiting`` is the number of words queued behind this one in its topic.
     """
@@ -176,12 +238,15 @@ def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarku
     translation = job.translation if deck.has("translation") else None
     text = format_entry(job.entry, translation, job.translation_source)
     if job.entry.comment and deck.has("comment"):
-        text += f"\n💬 {html.escape(job.entry.comment)}"
+        text += f"\n💬 {html.escape(shorten(job.entry.comment, COMMENT_LENGTH))}"
     for warning in job.warnings:
         text += f"\n⚠️ {html.escape(warning)}"
     if job.audio:
         text += "\n\n" + "\n".join(audio_line(job, i) for i in range(len(job.audio)))
     rows = audio_rows(job)
+    if job.meanings:
+        text += "\n\n" + meanings_text(job)
+        rows += meaning_rows(job)
     if deck.has("picture"):
         text += "\n\n" + picture_line(job)
         if not job.image_candidates:

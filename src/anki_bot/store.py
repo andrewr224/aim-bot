@@ -44,7 +44,7 @@ UNFINISHED = (
 # Job attributes stored as JSON text in a column named <attribute>_json.
 JSON_FIELDS = (
     "terms", "audio_files", "image_candidates", "warnings", "image_paging", "seen_urls", "audio",
-    "picture_choice", "message_ids",
+    "picture_choice", "message_ids", "meanings",
 )
 
 SCHEMA = """
@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     status_message_id     INTEGER,
     line_number           INTEGER,
     quote_position        INTEGER,
+    meanings_json         TEXT NOT NULL DEFAULT '{}',
     state                 TEXT NOT NULL,
     error                 TEXT,
     created_at            TEXT NOT NULL,
@@ -109,7 +110,7 @@ CREATE TABLE IF NOT EXISTS speakers (  -- PLAN.md §14.3
 CREATE TABLE IF NOT EXISTS prompts (  -- ForceReply prompts other than the picture search
     message_id INTEGER PRIMARY KEY,
     job_id     INTEGER NOT NULL,
-    kind       TEXT NOT NULL,  -- "audio_word" or "own_picture"
+    kind       TEXT NOT NULL,  -- "audio_word", "own_picture" or "meaning_word"
     term       INTEGER NOT NULL
 );
 """
@@ -135,6 +136,8 @@ ADDED_COLUMNS = {
     # PLAN.md §19.1
     "line_number": "INTEGER",
     "quote_position": "INTEGER",
+    # PLAN.md §20
+    "meanings_json": "TEXT NOT NULL DEFAULT '{}'",
 }
 
 
@@ -184,6 +187,9 @@ class Job:
     # message in UTF-16 units, to quote it. None for a message with one word.
     line_number: int | None
     quote_position: int | None
+    # The meanings found for an English word, the ticks and the synonyms switch
+    # (dictionary.py). {} = the deck has no field for them.
+    meanings: dict[str, Any]
     state: State
     error: str | None
     created_at: str

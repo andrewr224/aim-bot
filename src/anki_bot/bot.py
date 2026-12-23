@@ -38,7 +38,7 @@ from telegram.ext import (
 )
 
 from . import audio as au
-from . import media, net
+from . import dictionary, media, net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import DeckConfig
@@ -171,6 +171,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             job, kind, index = prompt
             if kind == OWN_PROMPT_KIND:
                 await message.reply_text("Reply to that message with a GIF, photo or video.")
+                return
+            if kind == MEANING_PROMPT_KIND:
+                await on_meaning_reply(context.bot, pipeline, job, message)
                 return
             await on_word_reply(context.bot, pipeline, job, index, message)
             return
@@ -1062,6 +1065,85 @@ async def run_audio_step(bot: Bot, pipeline: Pipeline, job_id: int, index: int, 
         pipeline.busy.discard(job_id)
 
 
+# --- choosing the meanings (PLAN.md §20.3): AWAITING_CHOICE → AWAITING_CHOICE ---
+
+MEANING_PROMPT_KIND = "meaning_word"
+MEANING_PROMPT = "Which word should I look up in the dictionary instead of “{word}”?"
+MEANING_PLACEHOLDER = "e.g. to give up"
+
+
+async def meaning_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """(query, pipeline, job) for a 📖 button; the job is None if the tap no longer
+    applies, and the tap is then already answered."""
+    query = update.callback_query
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.get(int(query.data.split(":")[1]))
+    if job is None or job.state is not State.AWAITING_CHOICE or not job.meanings:
+        await already_handled(query)
+        return query, pipeline, None
+    if job.id in pipeline.busy:
+        await best_effort(query.answer(BUSY), "answer a tap")
+        return query, pipeline, None
+    return query, pipeline, job
+
+
+async def on_meaning(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """[1]–[n] tick or untick a meaning, 🔄 More meanings, and 🚫 No synonyms."""
+    query, pipeline, job = await meaning_tap(update, context)
+    if job is None:
+        return
+    action, _, *rest = query.data.split(":")
+    if action == "mean":
+        changed = dictionary.tick(job.meanings, int(rest[0]))
+    elif action == "mmore":
+        changed = dictionary.more(job.meanings)
+    else:
+        changed = dictionary.toggle_synonyms(job.meanings)
+    # None: a button that is out of date (e.g. More meanings tapped twice); redraw the message.
+    updated = pipeline.set_meanings(job, changed)
+    await best_effort(query.answer(), "answer the tap")
+    await refresh_choice(query, pipeline, updated or job)
+
+
+async def on_meaning_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """📖 Other word…: ask which word to look up; the reply to the prompt is it."""
+    query, pipeline, job = await meaning_tap(update, context)
+    if job is None:
+        return
+    await best_effort(query.answer(), "answer the tap")
+    prompt = await ask_for_text(
+        context.bot, pipeline.store, job, MEANING_PROMPT.format(word=job.meanings["word"]), MEANING_PLACEHOLDER
+    )
+    if prompt is not None:
+        pipeline.store.add_prompt(prompt.message_id, job.id, MEANING_PROMPT_KIND, 0)
+
+
+async def on_meaning_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Message) -> None:
+    if job.state is not State.AWAITING_CHOICE:
+        await message.reply_text(f"{job.word} is already {STATE_LABELS[job.state]}.")
+        return
+    word = reply_words(message)
+    if not word:
+        await message.reply_text("Send the word as a reply to that message.")
+        return
+    if job.id in pipeline.busy:
+        await message.reply_text("Still fetching. Try again in a moment.")
+        return
+    log.info("job %s: other dictionary word %r", job.id, word)
+    await drop_prompts(bot, pipeline.store, job)
+    pipeline.busy.add(job.id)
+    try:
+        updated, found = await pipeline.meanings_other_word(job, word)
+    finally:
+        pipeline.busy.discard(job.id)
+    if updated is not None:
+        await replace_choice(bot, pipeline, updated)
+    elif found["error"]:
+        await say(bot, pipeline, job, f"⚠️ Could not look up “{found['word']}”: {found['error']}.")
+    elif not found["senses"]:
+        await say(bot, pipeline, job, f"“{found['word']}” was not found in Wiktionary.")
+
+
 async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """A label button on a choice message from before milestone 18 (🔊 term, 🖼 Pictures)."""
     await best_effort(update.callback_query.answer(), "answer a label tap")
@@ -1434,6 +1516,8 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CallbackQueryHandler(on_more_audio, pattern=r"^a(more|hidden):\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_no_audio, pattern=r"^anone:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_other_word, pattern=r"^aword:\d+:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_meaning, pattern=r"^(mean:\d+:\d+|mmore:\d+|msyn:\d+)$"))
+    app.add_handler(CallbackQueryHandler(on_meaning_word, pattern=r"^mword:\d+$"))
     app.add_handler(CallbackQueryHandler(on_speaker_button, pattern=r"^spk:[pbr]:\d+$"))
     app.add_handler(CallbackQueryHandler(on_setup, pattern=r"^set:"))
     app.add_handler(CallbackQueryHandler(on_noop, pattern=r"^noop$"))

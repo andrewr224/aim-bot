@@ -12,8 +12,15 @@ from dataclasses import asdict, dataclass
 from .config import Settings
 from .languages import LANGUAGES, Language
 
-ROLES = ("word", "translation", "audio", "picture", "comment")
+# Definition and synonyms come last: in a shared field they start on their own line.
+ROLES = ("word", "translation", "audio", "picture", "comment", "definition", "synonyms")
+ENGLISH_ROLES = ("definition", "synonyms")  # only for decks with English words (§20.2)
 V1_ROLES = ("word", "translation", "audio", "picture")  # the ones .env could set (FIELD_*)
+
+
+def roles_for(language: str) -> tuple[str, ...]:
+    """The roles a field can have in a deck with words in ``language``."""
+    return ROLES if language == "en" else tuple(r for r in ROLES if r not in ENGLISH_ROLES)
 
 
 @dataclass(frozen=True)
@@ -36,6 +43,10 @@ class DeckConfig:
 
     def fields_with(self, role: str) -> list[str]:
         return [name for name, roles in self.fields.items() if role in roles]
+
+    @property
+    def needs_dictionary(self) -> bool:
+        return self.language == "en" and any(self.has(role) for role in ENGLISH_ROLES)
 
     @property
     def word_fields(self) -> list[str]:

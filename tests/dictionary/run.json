@@ -1,0 +1,941 @@
+{
+ "word": "run",
+ "entries": [
+  {
+   "partOfSpeech": "verb",
+   "senses": [
+    {
+     "definition": "To move swiftly.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive) To move forward quickly upon two feet by alternately making a short jump off either foot.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To go at a fast pace; to move quickly.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To cover (a course or a distance) by running.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To complete a running course or event in (a given time).",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To move briskly or smoothly with a motion of sliding, rolling, sweeping etc.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To cause to move quickly or lightly.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive or intransitive) To compete in a race.",
+       "tags": [
+        "intransitive",
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To transport (someone or something), notionally at a brisk pace.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive, intransitive) Of a means of transportation: to travel (a route).",
+       "tags": [
+        "intransitive",
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To cause (a vehicle) to travel a route.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To transit (a length of a river), as in whitewater rafting.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) Of fish, to migrate for spawning.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(American football, transitive or intransitive) To carry (a football) down the field, as opposed to passing or kicking.",
+       "tags": [
+        "intransitive",
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To flee from a danger or towards help.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(figurative, transitive) To pass (without stopping), typically a stop signal, stop sign, or duty to yield the right of way.",
+       "tags": [
+        "figuratively",
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive, juggling, colloquial) To juggle a pattern continuously, as opposed to starting and stopping quickly.",
+       "tags": [
+        "colloquial",
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "To flow.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive) Of a liquid or electric current, to flow.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive, figuratively) To move or spread quickly.",
+       "tags": [
+        "figuratively",
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) Of an object, to have a liquid flowing from it.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To make a liquid or electric current flow from or into an object.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To become liquid; to melt.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To leak or spread in an undesirable fashion; to bleed (especially used of dye or paint).",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "To fuse; to shape; to mould; to cast.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(nautical, of a vessel) To sail before the wind, in distinction from reaching or sailing close-hauled.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To control or manage; to be in charge of.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To be a candidate in an election.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To make participate in certain kinds of competitions.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(transitive) To make enter a race.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To make stand in an election.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "To exert continuous activity; to proceed.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) To be presented in the media.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To print or broadcast in the media.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To smuggle (illegal goods).",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, agriculture) To sort through a large volume of produce in quality control.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To extend or persist, statically or dynamically, through space or time.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(intransitive) To extend in space or through a range (often with a measure phrase).",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) To extend in time, to last, to continue (usually with a measure phrase).",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To make (something) extend in space.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(intransitive) Of a machine, including computer programs, to be operating or working normally.",
+       "tags": [
+        "intransitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(transitive) To make a machine operate.",
+       "tags": [
+        "transitive"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(transitive) To execute or carry out a plan, procedure, or program.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To pass or go quickly in thought or conversation.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(copulative) To become different in a way mentioned (usually to become worse).",
+     "tags": [
+      "copulative"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To cost an amount of money.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(intransitive) Of stitches or stitched clothing, to unravel.",
+     "tags": [
+      "intransitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To cause stitched clothing to unravel.",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To pursue in thought; to carry in contemplation.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To cause to enter; to thrust.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To drive or force; to cause, or permit, to be driven.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To cause to be drawn; to mark out; to indicate; to determine.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive) To encounter or incur (a danger or risk).",
+     "tags": [
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, obsolete) To put at hazard; to venture; to risk.",
+     "tags": [
+      "obsolete",
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(transitive, obsolete) To tease with sarcasms and ridicule.",
+     "tags": [
+      "obsolete",
+      "transitive"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To sew (a seam) by passing the needle through material in a continuous line, generally taking a series of stitches on the needle at the same time.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To control or have precedence in a card game.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To be in form thus, as a combination of words.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(archaic) To be popularly known; to be generally received.",
+     "tags": [
+      "archaic"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To have growth or development.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To tend, as to an effect or consequence; to incline.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To have a legal course; to be attached; to continue in force, effect, or operation; to follow; to go in company.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To encounter or suffer (a particular, usually bad, fate or misfortune).",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(golf) To strike (the ball) in such a way as to cause it to run along the ground, as when approaching a hole.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(video games, rare) To speedrun.",
+     "tags": [
+      "rare"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(sports, especially baseball) To eject from a game or match.",
+     "tags": [
+      "especially"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "To press (a bank, etc.) with immediate demands for payment.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(basketball, slang) To play basketball (usually pickup).",
+     "tags": [
+      "slang"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": [
+    "gallop",
+    "run"
+   ]
+  },
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "Act or instance of running, of moving rapidly using the feet.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Act or instance of hurrying (to or from a place) (not necessarily on foot); dash or errand, trip.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A pleasure trip.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Flight, instance or period of fleeing.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Migration of fish.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(collective) A group of fish that migrate, or ascend a river for the purpose of spawning.",
+     "tags": [
+      "collective"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A literal or figurative path or course for movement relating to:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "A (regular) trip or route.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "The route taken while running or skiing.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(skiing, bobsledding) A single trip down a hill, as in skiing and bobsledding.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "The distance sailed by a ship.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "A voyage.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "A trial.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(mathematics, computing) The execution of a program or model",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(video games, speedrunning) A playthrough, or attempted playthrough; a session of play.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "Unrestricted use. Only used in have the run of.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "An enclosure for an animal; a track or path along which something can travel.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(Australia, New Zealand) A rural landholding for farming, usually for running sheep, and operated by a runholder.",
+     "tags": [
+      "Australia",
+      "New Zealand"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "State of being current; currency; popularity.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Something continuous or sequential.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "A continuous period (of time) marked by a trend; a period marked by a continuing trend.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "A series of tries in a game that were successful.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "A production quantity (such as in a factory).",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "The period of showing of a play, film, TV series, etc.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(slang) A period of extended (usually daily) drug use.",
+       "tags": [
+        "slang"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(card games) A sequence of cards in a suit in a card game.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(music) A rapid passage in music, especially along a scale.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "A flow of liquid; a leak.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(chiefly eastern North Midland US, especially Ohio, Pennsylvania, West Virginia) A small creek or part thereof. (Compare Southern US branch and New York and New England brook.)",
+     "tags": [
+      "Pennsylvania",
+      "Virginia",
+      "West"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A quick pace, faster than a walk.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(of horses) A fast gallop.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "(banking) A sudden series of demands on a bank or other financial institution, especially characterised by great withdrawals.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Any sudden large demand for something.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Various horizontal dimensions or surfaces",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "The top of a step on a staircase, also called a tread, as opposed to the rise.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "The horizontal length of a set of stairs",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(construction) Horizontal dimension of a slope.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "A standard or unexceptional group or category.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "In sports:",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": [
+      {
+       "definition": "(basketball) A stretch when one team heavily outscores the other.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(basketball, slang) A basketball game (usually pickup).",
+       "tags": [
+        "slang"
+       ],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(baseball) A score when a runner touches all bases legally; the act of a runner scoring.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(cricket) The act of passing from one wicket to another; the point scored for this.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(American football) A running play.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(golf) The movement communicated to a golf ball by running it.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      },
+      {
+       "definition": "(golf) The distance a ball travels after touching the ground from a stroke.",
+       "tags": [],
+       "synonyms": [],
+       "subsenses": []
+      }
+     ]
+    },
+    {
+     "definition": "The distance drilled with a bit, in oil drilling.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A line of knit stitches that have unravelled, particularly in a nylon stocking.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(nautical) The stern of the underwater body of a ship from where it begins to curve upward and inward.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(mining) The horizontal distance to which a drift may be carried, either by licence of the proprietor of a mine or by the nature of the formation; also, the direction which a vein of ore or other substance takes.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A pair or set of millstones.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "One’s gait while running; the way one runs.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": [
+    "tread",
+    "ladder",
+    "execute",
+    "start"
+   ]
+  },
+  {
+   "partOfSpeech": "adjective",
+   "senses": [
+    {
+     "definition": "In a liquid state; melted or molten.",
+     "tags": [
+      "not comparable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Cast in a mould.",
+     "tags": [
+      "not comparable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Exhausted; depleted (especially with \"down\" or \"out\").",
+     "tags": [
+      "not comparable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(of a zoology) Travelled, migrated; having made a migration or a spawning run.",
+     "tags": [
+      "not comparable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "Smuggled.",
+     "tags": [
+      "not comparable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "verb",
+   "senses": [
+    {
+     "definition": "past participle of rin",
+     "tags": [
+      "form of",
+      "participle",
+      "past"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": [
+    "gallop",
+    "run"
+   ]
+  }
+ ],
+ "source": {
+  "url": "https://en.wiktionary.org/wiki/run",
+  "license": {
+   "name": "CC BY-SA 4.0",
+   "url": "https://creativecommons.org/licenses/by-sa/4.0/"
+  }
+ }
+}

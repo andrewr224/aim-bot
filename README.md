@@ -14,7 +14,9 @@ Send a word in a deck's topic, and the bot does what that deck's cards need:
    shows the next ones, and **🔍 Search** (or a reply to the choice message)
    searches for your own words. You can also send your own GIF, photo or
    video (see below);
-4. adds the note to Anki when you tap **✅ Add**, with the selected picture
+4. for English words, can show their meanings and synonyms from Wiktionary (see
+   below);
+5. adds the note to Anki when you tap **✅ Add**, with the selected picture
    and recordings. **✖️ Cancel** drops the word.
 
 Once a word is added or cancelled, its recordings, pictures and buttons are
@@ -77,10 +79,27 @@ for Anki). The choice message says how many more are waiting (`📥 3 more
 waiting`), and the next three are fetched in the background so they appear
 straight away. `/queue` shows the order.
 
-**Nothing to choose?** In a deck with no picture or audio field, a word whose
-translation you typed yourself (`gato = cat`) is added straight away, without
+**Nothing to choose?** In a deck with no picture, audio, definition or
+synonyms field, a word whose translation you typed yourself (`gato = cat`) is added straight away, without
 asking. If DeepL translated it, the bot still asks **Add** / **Cancel**, so you
 can check the translation.
+
+## Definitions and synonyms (English)
+
+Turn them on in `/setup` → **Edit** → fields, with the **Definition** and
+**Synonyms** roles. They are offered only for decks with English words, and can
+share a field with other roles.
+
+The choice message then lists the word's meanings under 📖, the first one
+ticked. Tap the numbers to tick or untick; every ticked meaning goes in the
+note, numbered if there are several. **🔄 More meanings** shows the next four,
+**📖 Other word…** looks up another word, and **🚫 No synonyms** leaves the
+synonyms out. A word sent as `to miss` lists its verbs first, and `a miss` its
+nouns. If nothing is found, you can still add the word.
+
+The text comes from [Wiktionary](https://en.wiktionary.org) (CC BY-SA 4.0)
+through [freedictionaryapi.com](https://freedictionaryapi.com), which needs no
+key.
 
 ## Your own GIFs and pictures
 

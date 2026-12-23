@@ -179,10 +179,10 @@ async def test_add_a_deck_from_start_to_topic(env):
     await env.tap("Basic (3 in this deck)")
     assert not any(b.startswith("✓") for b in env.buttons())  # the language is never guessed
     await env.tap("🇬🇧 English")
-    roles = [[b.text for b in row] for row in env.markup.inline_keyboard[:6]]
+    roles = [[b.text for b in row] for row in env.markup.inline_keyboard[:8]]
     assert roles == [
-        ["▾ Front"], ["✓ Word", "Translation", "Audio"], ["Picture", "Comment"],
-        ["▾ Back"], ["Word", "Translation", "✓ Audio"], ["Picture", "Comment"],  # its notes hold only sounds
+        ["▾ Front"], ["✓ Word", "Translation", "Audio"], ["Picture", "Comment"], ["Definition", "Synonyms"],
+        ["▾ Back"], ["Word", "Translation", "✓ Audio"], ["Picture", "Comment"], ["Definition", "Synonyms"],
     ]
     await env.tap("Next →", "United Kingdom")
     assert "Back ← audio" in env.text and env.store.decks() == []  # nothing saved yet

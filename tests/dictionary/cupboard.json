@@ -1,0 +1,74 @@
+{
+ "word": "cupboard",
+ "entries": [
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "(obsolete) A board or table used to openly hold and display silver plate and other dishware; a sideboard; a buffet. [14th–18th c.]",
+     "tags": [
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(obsolete) Things displayed on a sideboard; dishware, particularly valuable plate. [16th–19th c.]",
+     "tags": [
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "A cabinet, closet, or other piece of furniture with shelves intended for storing cookware, dishware, or food; similar cabinets or closets used for storing other items.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(UK, Western Pennsylvania) A closet for storing coats.",
+     "tags": [
+      "Pennsylvania",
+      "UK",
+      "Western"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(obsolete) Things stored in a cupboard; particularly food.",
+     "tags": [
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": [
+    "sideboard",
+    "pantry",
+    "larder"
+   ]
+  },
+  {
+   "partOfSpeech": "verb",
+   "senses": [
+    {
+     "definition": "To collect, as into a cupboard; to hoard.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  }
+ ],
+ "source": {
+  "url": "https://en.wiktionary.org/wiki/cupboard",
+  "license": {
+   "name": "CC BY-SA 4.0",
+   "url": "https://creativecommons.org/licenses/by-sa/4.0/"
+  }
+ }
+}

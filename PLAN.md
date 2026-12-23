@@ -656,8 +656,8 @@ Changing the note type in **Edit** starts the fields again.
 17. **One word at a time** (done 2026-12-22), as in §17.
 18. **The choice message** (done 2026-12-22), as in §18.
 19. **Lists and the message format** (`:` and comments) (done 2026-12-22), as in §19.
-20. **Definitions and synonyms for English** (next), as in §20.
-21. **Several decks, one topic each**, as in §16.5:
+20. **Definitions and synonyms for English** (done 2026-12-23), as in §20.
+21. **Several decks, one topic each** (next), as in §16.5:
     - topic → deck;
     - the "which deck?" question in the Inbox, and moving the word to the chosen topic;
     - every job message sent to its own topic, including after a restart;
@@ -909,8 +909,11 @@ English decks can get a definition and synonyms from Wiktionary. Spanish and Por
 | `cupboard` starts with two obsolete senses | Drop senses tagged `obsolete`, `archaic`, `dated` or `rare`, unless nothing else is left |
 | `miss` has 28 senses, and "feel the absence of" is the 6th | Show 4 at a time, with **More meanings** |
 | `went` is only "simple past of go"; `colour` is only "standard spelling of color" | If every sense left only points to another word, look that word up too, once. Read the target from the text, because `colour` has no tag for it |
+| `MA` is only short forms of different things | Do not follow any: show the list itself |
 | `run` lists `run` as its own synonym | Drop the word itself and repeats |
 | `miss` has no synonyms on any of its main senses | Leave the synonyms empty; never invent them |
+| Some synonyms are page links: `offspring and Thesaurus:son` | Drop the `Thesaurus:` part, and other leftovers of wiki markup |
+| `run` has over 100 meanings | Show at most 48, each shortened more as more are shown, to fit Telegram's limits |
 
 Phrases work: `give up`, `look forward to` and `take the mickey` were all found.
 
@@ -931,9 +934,9 @@ The choice message gets a 📖 part between the audio and the picture:
 Synonyms: none
 ```
 
-- **[1] [2] [3] [4]** tick or untick a meaning. Several can be ticked, and with none ticked the note gets no definition. The first starts ticked.
+- **[1] [2] [3] [4]** tick or untick a meaning. Several can be ticked, and with none ticked the note gets no definition. The first starts ticked, skipping a heading over a group of meanings (`Terms relating to animals.`, or one ending in `:`).
 - **🔄 More meanings** adds the next 4, keeping the ticks. Shown only if there are more.
-- **🔍 Other word…** asks for another word to look up, as for the audio (§14.2).
+- **📖 Other word…** asks for another word to look up, as for the audio (§14.2). It has 📖 rather than 🔍 because the audio's own **🔍 Other word…** can be in the same message.
 - **🚫 No synonyms** leaves them out. Tapping it again brings them back.
 - **Order:** Wiktionary's own, but a word sent with `to` shows verbs first, and one with `a`, `an` or `the` shows nouns first.
 - **Synonyms** are at most 3 per ticked meaning. If no ticked meaning has any, the note gets up to 3 from the entry of the first one, without a number.

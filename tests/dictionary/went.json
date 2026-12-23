@@ -1,0 +1,71 @@
+{
+ "word": "went",
+ "entries": [
+  {
+   "partOfSpeech": "verb",
+   "senses": [
+    {
+     "definition": "simple past of go",
+     "tags": [
+      "form of",
+      "past"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(nonstandard) past participle of go",
+     "tags": [
+      "form of",
+      "nonstandard",
+      "participle",
+      "past"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    },
+    {
+     "definition": "(archaic) simple past and past participle of wend",
+     "tags": [
+      "archaic",
+      "form of",
+      "participle",
+      "past"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "(obsolete) A course; a way, a path; a journey.",
+     "tags": [
+      "obsolete"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": [
+    "gaed",
+    "eode",
+    "yead",
+    "yede",
+    "yode",
+    "gone",
+    "wended"
+   ]
+  }
+ ],
+ "source": {
+  "url": "https://en.wiktionary.org/wiki/went",
+  "license": {
+   "name": "CC BY-SA 4.0",
+   "url": "https://creativecommons.org/licenses/by-sa/4.0/"
+  }
+ }
+}

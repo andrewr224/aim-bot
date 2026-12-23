@@ -18,7 +18,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from .anki import AnkiClient, AnkiError, AnkiUnavailable
-from .decks import ROLES, DeckConfig
+from .decks import ROLES, DeckConfig, roles_for
 from .languages import LANGUAGES, TARGETS
 from .pipeline import Pipeline, search_text
 from .store import UNFINISHED, Deck, JobStore, State
@@ -37,13 +37,14 @@ log = logging.getLogger(__name__)
 Button = InlineKeyboardButton
 
 SESSION_KEY = "setup"
-MAX_CHOICES = 80  # Telegram allows 100 buttons per message
+MAX_CHOICES = 80
 SAMPLE_NOTES = 40  # existing notes looked at to suggest field roles
 ROLE_LABELS = {
     "word": "Word", "translation": "Translation", "audio": "Audio", "picture": "Picture", "comment": "Comment",
+    "definition": "Definition", "synonyms": "Synonyms",
 }
-ROLE_ROWS = (("word", "translation", "audio"), ("picture", "comment"))  # role buttons per field
-FIELDS_SHOWN = MAX_CHOICES // (1 + len(ROLE_ROWS[0]) + len(ROLE_ROWS[1]))  # a label and its roles each
+ROLE_ROWS = (("word", "translation", "audio"), ("picture", "comment"), ("definition", "synonyms"))  # per field
+MAX_BUTTONS = 100  # Telegram's limit per message
 BEST_RATED = "Best rated"
 
 _ROLE_NAMES = {
@@ -52,6 +53,8 @@ _ROLE_NAMES = {
     "audio": re.compile(r"audio|sound|pronunciation", re.I),
     "picture": re.compile(r"picture|image|photo", re.I),
     "comment": re.compile(r"comment|note|extra|info|hint|personal", re.I),
+    "definition": re.compile(r"definition", re.I),
+    "synonyms": re.compile(r"synonym", re.I),
 }
 _ONLY_SOUND = re.compile(r"\s*(?:\[sound:[^\]]*\]\s*)+")
 _ONLY_IMAGE = re.compile(r"\s*(?:<[^>]*>\s*)*<img\b[^>]*>\s*(?:<[^>]*>\s*)*", re.I)
@@ -89,12 +92,19 @@ class Session:
             steps.append("country")
         return [*steps, "summary"]
 
+    def allowed_fields(self) -> dict[str, list[str]]:
+        """The fields with the roles the language allows. ``fields`` itself keeps the
+        others, so changing the language and back loses nothing."""
+        allowed = roles_for(self.language)
+        fields = {name: [r for r in self.fields.get(name, []) if r in allowed] for name in self.field_names}
+        return {name: roles for name, roles in fields.items() if roles}
+
     def config(self, other_word_fields: tuple[str, ...] = ()) -> DeckConfig:
         return DeckConfig(
             deck=self.deck,
             note_type=self.note_type,
             language=self.language,
-            fields={name: self.fields[name] for name in self.field_names if self.fields.get(name)},
+            fields=self.allowed_fields(),
             translate_to=self.translate_to or "EN-US",
             forvo_country=self.country if self.has("audio") else None,
             other_word_fields=other_word_fields,
@@ -218,10 +228,14 @@ def step_view(s: Session) -> tuple[str, InlineKeyboardMarkup]:
             "Tap to switch on or off. A field with nothing is left alone."
         )
         rows = []
-        for i, name in enumerate(s.field_names[:FIELDS_SHOWN]):
+        allowed = roles_for(s.language)
+        fields_shown = (MAX_BUTTONS - 3) // (1 + len(allowed))  # a label and its roles each; Next, Back, Cancel
+        for i, name in enumerate(s.field_names[:fields_shown]):
             roles = s.fields.get(name, [])
             rows.append([Button(f"▾ {name}"[:60], callback_data="noop")])
             for row in ROLE_ROWS:
+                if not set(row) <= set(allowed):
+                    continue
                 rows.append([
                     Button(_tick(ROLE_LABELS[r], r in roles), callback_data=f"set:role:{i}:{r}") for r in row
                 ])

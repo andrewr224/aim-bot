@@ -1,0 +1,53 @@
+{
+ "word": "colour",
+ "entries": [
+  {
+   "partOfSpeech": "noun",
+   "senses": [
+    {
+     "definition": "Commonwealth and Ireland standard spelling of color.",
+     "tags": [
+      "countable",
+      "uncountable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "adjective",
+   "senses": [
+    {
+     "definition": "Commonwealth and Ireland standard spelling of color.",
+     "tags": [
+      "not comparable"
+     ],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  },
+  {
+   "partOfSpeech": "verb",
+   "senses": [
+    {
+     "definition": "Commonwealth and Ireland standard spelling of color.",
+     "tags": [],
+     "synonyms": [],
+     "subsenses": []
+    }
+   ],
+   "synonyms": []
+  }
+ ],
+ "source": {
+  "url": "https://en.wiktionary.org/wiki/colour",
+  "license": {
+   "name": "CC BY-SA 4.0",
+   "url": "https://creativecommons.org/licenses/by-sa/4.0/"
+  }
+ }
+}
