@@ -1,11 +1,12 @@
-"""English meanings and synonyms from Wiktionary (PLAN.md §20). No Telegram code here.
+"""English meanings and synonyms from Wiktionary (PLAN.md §20), and the base form of a
+word in any deck language (§23). No Telegram code here.
 
 freedictionaryapi.com serves Wiktionary's entries as JSON, without a key. What was
 found, the ticks and the synonyms switch are kept as one plain dict in the job:
 
     {"word": "colour", "found_as": "color", "error": None,
      "senses": [{"pos", "text", "synonyms", "entry_synonyms"}, …],
-     "ticked": [0], "shown": 4, "no_synonyms": False}
+     "ticked": [0], "shown": 4, "no_synonyms": False, "base_form": None}
 
 ``ticked`` holds positions in ``senses``. An empty dict means the deck has no
 field for any of this, so nothing was looked up.
@@ -24,7 +25,8 @@ from . import net
 
 log = logging.getLogger(__name__)
 
-URL = "https://freedictionaryapi.com/api/v1/entries/en/"
+API = "https://freedictionaryapi.com/api/v1/entries/"
+URL = API + "en/"
 BATCH = 4  # meanings shown at first, and added by More meanings
 MAX_SHOWN = 48  # Telegram allows 100 buttons and 4096 characters per message
 MAX_SYNONYMS = 3  # per meaning
@@ -50,6 +52,9 @@ _POINTER = re.compile(
 )
 _THESAURUS = re.compile(r"\s*(?:\band\s+)?\bThesaurus:.*$", re.S)  # "offspring and Thesaurus:son": a page link
 _SHORT_FORM = re.compile(r"abbreviation|contraction|clipping|ellipsis|initialism|acronym", re.I)
+# Pointers between two ways to write a word, neither being the base form of the other.
+_VARIANT = re.compile(r"spelling|short form|alternative|" + _SHORT_FORM.pattern, re.I)
+_WITH_PRONOUN = re.compile(r"\s+combined with\b.*$", re.S)  # "gerund of llevar combined with se"
 # A heading over a group of meanings: "Terms relating to animals.", "A mammal …:".
 _HEADING = re.compile(r"^(?:\([^()]*\)\s*)?Terms relating to |:$", re.I)
 _TARGET_END = re.compile(r"\s*(?:[,:;(\[]|\.(?=\s|$)|\bwhen\b|\bused\b|\bin the sense\b).*$", re.S)
@@ -67,6 +72,7 @@ async def look_up(client: httpx.AsyncClient, word: str, article: str = "") -> di
     are those of the other. Raises DictionaryError.
     """
     found_as, senses = await _find(client, word)
+    base = _base_form(senses, word)
     target = _target(senses)
     if target and target.casefold() != found_as.casefold():
         try:
@@ -84,8 +90,24 @@ async def look_up(client: httpx.AsyncClient, word: str, article: str = "") -> di
             sense[key] = _clean_synonyms(sense[key], own)
     return {
         "word": word, "found_as": found_as, "error": None, "senses": senses,
-        "ticked": _first_tick(senses), "shown": BATCH, "no_synonyms": False,
+        "ticked": _first_tick(senses), "shown": BATCH, "no_synonyms": False, "base_form": base,
     }
+
+
+async def base_form(client: httpx.AsyncClient, word: str, language: str) -> str | None:
+    """"llevar" for "llevando"; None if the word has a meaning of its own or is unknown.
+    Raises DictionaryError."""
+    _, senses = await _find(client, word, language)
+    return _base_form(senses, word)
+
+
+def _base_form(senses: list[dict], word: str) -> str | None:
+    for sense in senses:
+        match = _POINTER.match(_LABELS.sub("", sense["text"]))
+        if match is None or _VARIANT.search(match["kind"]):
+            return None
+    target = _WITH_PRONOUN.sub("", _target(senses) or "")
+    return target if target and target.casefold() != word.casefold() else None
 
 
 def _first_tick(senses: list[dict]) -> list[int]:
@@ -102,18 +124,18 @@ def failed(word: str, error: str) -> dict[str, Any]:
     }
 
 
-async def _find(client: httpx.AsyncClient, word: str) -> tuple[str, list[dict]]:
+async def _find(client: httpx.AsyncClient, word: str, language: str = "en") -> tuple[str, list[dict]]:
     """(the spelling that was found, its senses): as typed, then in lower case."""
     for spelling in dict.fromkeys((word, word.lower())):
-        senses = _senses(await _request(client, spelling))
+        senses = _senses(await _request(client, spelling, language))
         if senses:
             return spelling, senses
     return word, []
 
 
-async def _request(client: httpx.AsyncClient, word: str) -> list[dict]:
+async def _request(client: httpx.AsyncClient, word: str, language: str) -> list[dict]:
     try:
-        response = await net.get(client, URL + quote(word, safe=""))
+        response = await net.get(client, f"{API}{language}/{quote(word, safe='')}")
         return response.json()["entries"]
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code

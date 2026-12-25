@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     line_number           INTEGER,
     quote_position        INTEGER,
     meanings_json         TEXT NOT NULL DEFAULT '{}',
+    base_form             TEXT,
     state                 TEXT NOT NULL,
     error                 TEXT,
     created_at            TEXT NOT NULL,
@@ -112,7 +113,7 @@ CREATE TABLE IF NOT EXISTS speakers (  -- PLAN.md §14.3
 CREATE TABLE IF NOT EXISTS prompts (  -- ForceReply prompts other than the picture search
     message_id INTEGER PRIMARY KEY,
     job_id     INTEGER NOT NULL,
-    kind       TEXT NOT NULL,  -- "audio_word", "own_picture" or "meaning_word"
+    kind       TEXT NOT NULL,  -- "audio_word", "own_picture", "meaning_word" or "edit_word"
     term       INTEGER NOT NULL
 );
 """
@@ -140,6 +141,8 @@ ADDED_COLUMNS = {
     "quote_position": "INTEGER",
     # PLAN.md §20
     "meanings_json": "TEXT NOT NULL DEFAULT '{}'",
+    # PLAN.md §23
+    "base_form": "TEXT",
 }
 
 
@@ -193,6 +196,7 @@ class Job:
     # The meanings found for an English word, the ticks and the synonyms switch
     # (dictionary.py). {} = the deck has no field for them.
     meanings: dict[str, Any]
+    base_form: str | None  # "llevar" if the word is only a form of it ("llevando")
     state: State
     error: str | None
     created_at: str

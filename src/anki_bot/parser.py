@@ -75,6 +75,16 @@ def parse_entry(text: str, language: str) -> Entry:
     )
 
 
+def entry_text(word: str, translation: str | None, comment: str | None) -> str:
+    """The line that parse_entry reads as these parts. Only the comment can hold an "=",
+    since the parts come from parse_entry."""
+    if comment:
+        return f"{word} = {translation or ''} = {comment}"
+    if translation or ":" in word:  # with a "=", a colon in the word separates nothing
+        return f"{word} = {translation or ''}".rstrip()
+    return word
+
+
 @dataclass(frozen=True)
 class Line:
     """One word of a message, where it is in the message, and its entry."""

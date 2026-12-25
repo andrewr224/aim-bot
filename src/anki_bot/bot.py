@@ -188,6 +188,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if kind == MEANING_PROMPT_KIND:
                 await on_meaning_reply(context.bot, pipeline, job, message)
                 return
+            if kind == EDIT_PROMPT_KIND:
+                await on_edit_reply(context.bot, pipeline, job, message)
+                return
             await on_word_reply(context.bot, pipeline, job, index, message)
             return
         job = pipeline.store.find_by_message(replied.message_id)
@@ -1320,6 +1323,83 @@ async def on_meaning_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Mess
         await say(bot, pipeline, job, f"“{found['word']}” was not found in Wiktionary.")
 
 
+# --- another word (PLAN.md §23): AWAITING_CHOICE → RECEIVED ---
+
+EDIT_PROMPT_KIND = "edit_word"
+EDIT_PROMPT = "What should “{word}” be instead?"
+EDIT_PLACEHOLDER = "the word, or word = translation"
+
+
+async def edit_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """(query, pipeline, job) for ✏️ or →; the job is None if the tap no longer applies,
+    and the tap is then already answered."""
+    query = update.callback_query
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.get(int(query.data.split(":")[1]))
+    if job is None or job.state is not State.AWAITING_CHOICE:
+        await already_handled(query)
+        return query, pipeline, None
+    if job.id in pipeline.busy:
+        await best_effort(query.answer(BUSY), "answer a tap")
+        return query, pipeline, None
+    return query, pipeline, job
+
+
+async def on_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """✏️ Edit word: ask for the right word; the reply to the prompt is it."""
+    query, pipeline, job = await edit_tap(update, context)
+    if job is None:
+        return
+    await best_effort(query.answer(), "answer the tap")
+    prompt = await ask_for_text(
+        context.bot, pipeline.store, job, EDIT_PROMPT.format(word=shorten(job.word, MAX_QUERY_LENGTH)), EDIT_PLACEHOLDER
+    )
+    if prompt is not None:
+        pipeline.store.add_prompt(prompt.message_id, job.id, EDIT_PROMPT_KIND, 0)
+
+
+async def on_base_form(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """→ llevar: the word becomes its base form."""
+    query, pipeline, job = await edit_tap(update, context)
+    if job is None:
+        return
+    if not job.base_form:  # an old message: the word was edited since
+        await already_handled(query)
+        return
+    await best_effort(query.answer(f"Fetching {shorten(job.base_form, MAX_QUERY_LENGTH)}…"), "answer the tap")
+    await change_word(context.bot, pipeline, job, job.base_form)
+
+
+async def on_edit_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Message) -> None:
+    if job.state is not State.AWAITING_CHOICE:
+        await message.reply_text(f"{job.word} is already {STATE_LABELS[job.state]}.")
+        return
+    if len(message.text.strip().splitlines()) > 1:
+        await message.reply_text("Send just one word as a reply to that message.")
+        return
+    if job.id in pipeline.busy:
+        await message.reply_text("Still fetching. Try again in a moment.")
+        return
+    try:
+        await change_word(bot, pipeline, job, message.text)
+    except ParseError as exc:
+        await message.reply_text(str(exc))
+
+
+async def change_word(bot: Bot, pipeline: Pipeline, job: Job, text: str) -> None:
+    """Start the current word again as ``text``: its messages go, and it is fetched and
+    checked for duplicates like a new one. It is still the first in its queue."""
+    if pipeline.edit_word(job, text) is None:
+        return
+    pipeline.shown_waiting.pop(job.id, None)
+    pipeline.busy.add(job.id)  # the retry loop must not fetch it before its old messages are gone
+    try:
+        await clear_messages(bot, pipeline, job)
+    finally:
+        pipeline.busy.discard(job.id)
+    await advance(bot, pipeline, job.chat_id, job.thread_id)
+
+
 async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """A label button on a choice message from before milestone 18 (🔊 term, 🖼 Pictures)."""
     await best_effort(update.callback_query.answer(), "answer a label tap")
@@ -1703,6 +1783,8 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CallbackQueryHandler(on_other_word, pattern=r"^aword:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_meaning, pattern=r"^(mean:\d+:\d+|mmore:\d+|msyn:\d+)$"))
     app.add_handler(CallbackQueryHandler(on_meaning_word, pattern=r"^mword:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_edit, pattern=r"^edit:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_base_form, pattern=r"^base:\d+$"))
     app.add_handler(CallbackQueryHandler(on_speaker_button, pattern=r"^spk:[pbr]:\d+$"))
     app.add_handler(CallbackQueryHandler(on_setup, pattern=r"^set:"))
     app.add_handler(CallbackQueryHandler(on_noop, pattern=r"^noop$"))

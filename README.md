@@ -20,6 +20,12 @@ Send a word in a deck's topic, and the bot does what that deck's cards need:
 5. adds the note to Anki when you tap **✅ Add**, with the selected picture
    and recordings. **✖️ Cancel** drops the word.
 
+**✏️ Edit word** changes the word, for a typo like `lagra`: reply with the right
+one, and the bot fetches everything again. A translation or comment you gave
+stays, unless the reply gives another (`largo = long`). If Wiktionary says the
+word is only a form of another, as `llevando` is, a **→ llevar** button changes
+it in one tap.
+
 Once a word is added or cancelled, its recordings, pictures and buttons are
 deleted, and one line stays: `✅ Added: gato → cat`.
 

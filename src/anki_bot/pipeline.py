@@ -29,7 +29,7 @@ from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import ENGLISH_ROLES, DeckConfig
 from .images import SearchResult, compress, find_candidates, image_query
-from .parser import lookup_form, slugify
+from .parser import entry_text, lookup_form, parse_entry, slugify
 from .store import UNFINISHED, Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError, picture_english, translate_entry
 
@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 
 MAX_DUPLICATES_SHOWN = 5
 ALREADY_HANDLED = "This one is already handled."
+BASE_FORM_TIMEOUT = 8.0  # seconds; the button is not worth holding a word up for
 STALE_AFTER = timedelta(minutes=105)  # Forvo's mp3 links expire after about 2 h
 _SEARCH_SPECIALS = re.compile(r'([\\*_":])')
 _TAG = re.compile(r"<[^>]*>")
@@ -161,6 +162,7 @@ class Pipeline:
         """
         audio_task = asyncio.create_task(self.fetch_audio(job))
         meanings_task = asyncio.create_task(self.fetch_meanings(job))
+        base_task = asyncio.create_task(self.fetch_base_form(job))
         try:
             # A translation the user gave is kept even if no field takes it.
             translation, source = job.entry.translation, "you"
@@ -173,6 +175,7 @@ class Pipeline:
             candidates = self._save_candidates(job.id, 0, result)
             audio_terms, audio_warnings = await audio_task
             meanings = await meanings_task
+            base_form = await base_task
         except Exception as exc:
             error = str(exc) if isinstance(exc, TranslationError) else describe(exc)
             self.store.transition(job.id, State.RECEIVED, State.FAILED, error=error)
@@ -180,6 +183,7 @@ class Pipeline:
         finally:
             audio_task.cancel()  # no-op when it finished
             meanings_task.cancel()
+            base_task.cancel()
         moved = self.store.transition(
             job.id,
             State.RECEIVED,
@@ -189,6 +193,7 @@ class Pipeline:
             audio=audio_terms,
             audio_files=audio_files_of(audio_terms),
             meanings=meanings,
+            base_form=meanings.get("base_form") or base_form,
             image_candidates=candidates,
             image_query=query,
             image_paging=result.paging,
@@ -413,6 +418,19 @@ class Pipeline:
             return {}
         return await self._look_up(job, job.entry.terms[0].original)
 
+    async def fetch_base_form(self, job: Job) -> str | None:
+        """The word that this one is only a form of (PLAN.md §23), for the → button.
+        Never raises: a failed lookup only means no button."""
+        if len(job.entry.terms) != 1 or job.deck.needs_dictionary:  # fetch_meanings finds it too
+            return None
+        word = job.entry.terms[0].lookup
+        try:
+            async with asyncio.timeout(BASE_FORM_TIMEOUT):
+                return await dictionary.base_form(self.http, word, job.deck.language)
+        except Exception as exc:
+            log.warning("job %s: base form of %r: %s", job.id, word, describe(exc))
+            return None
+
     async def _look_up(self, job: Job, text: str) -> dict:
         text = " ".join(text.replace("’", "'").split())  # phones type a curly apostrophe
         word = lookup_form(text, "en")
@@ -592,6 +610,33 @@ class Pipeline:
         if old and old != choice.get("file"):
             (self.media_dir(job_id) / old).unlink(missing_ok=True)
         return True
+
+    # --- another word: AWAITING_CHOICE → RECEIVED (PLAN.md §23) ---
+
+    def edit_word(self, job: Job, text: str) -> Job | None:
+        """Replace the job's word with ``text``, which may also give a translation and a
+        comment; the user's earlier ones stay if it does not. Everything fetched is
+        dropped, and the job is fetched again in the same place in its queue.
+
+        The ids of the messages on screen stay in the job, to delete them. Returns None if
+        it had left AWAITING_CHOICE. Raises ParseError.
+        """
+        old, new = job.entry, parse_entry(text, job.deck.language)
+        raw = entry_text(new.word, new.translation or old.translation, new.comment or old.comment)
+        entry = parse_entry(raw, job.deck.language)
+        if not self.store.transition(
+            job.id, State.AWAITING_CHOICE, State.RECEIVED,
+            raw_text=raw, word=entry.word, terms=[[t.original, t.lookup] for t in entry.terms],
+            quote_position=None,  # the user's message does not contain the new text
+            translation=None, translation_source=None, allow_duplicate=False,
+            audio=[], audio_files=[], meanings={}, base_form=None, warnings=[],
+            image_candidates=[], image_query=None, image_paging={}, seen_urls=[], image_batch=0,
+            picture_choice={}, chosen_image=None,
+        ):
+            return None
+        self.remove_media(job.id)
+        log.info("job %s: %r edited to %r", job.id, job.word, entry.word)
+        return self.store.get(job.id)
 
     # --- AWAITING_CHOICE → READY ---
 

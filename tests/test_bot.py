@@ -546,7 +546,7 @@ async def test_last_batch_hides_more_and_then_says_no_more(real_pipeline, pictur
     context = SimpleNamespace(bot=bot, bot_data={"pipeline": p})
     await on_more(tap(f"more:{job.id}")[0], context)  # picture 4, the last
     rows = keyboard_rows(bot.calls[1][2]["reply_markup"])
-    assert rows[-2:] == [[f"search:{job.id}", f"own:{job.id}"], [f"add:{job.id}", f"no:{job.id}"]]  # no More
+    assert rows[-3:] == [[f"search:{job.id}", f"own:{job.id}"], [f"edit:{job.id}"], [f"add:{job.id}", f"no:{job.id}"]]  # no More
 
     # A late tap on an older More button: nothing new, the buttons stay.
     bot = FakeBot()
@@ -1002,7 +1002,7 @@ async def test_deck_without_pictures_asks_add_or_cancel(real_pipeline, monkeypat
     await process(bot, p, other)
     name, args, kwargs = bot.calls[0]
     assert name == "send_message" and args[1] == "<b>to miss</b>\n• to miss → lookup <i>miss</i>\n\n📥 1 more waiting"
-    assert keyboard_rows(kwargs["reply_markup"]) == [[f"add:{job.id}", f"no:{job.id}"]]
+    assert keyboard_rows(kwargs["reply_markup"]) == [[f"edit:{job.id}"], [f"add:{job.id}", f"no:{job.id}"]]
 
     sent = []
     await on_search_reply(bot, p, p.store.get(job.id), reply_message("dog", 101, sent))

@@ -227,7 +227,8 @@ async def test_only_english_decks_with_the_roles_ask(real_pipeline, wiktionary):
         for deck, language in ((spanish, "es"), (Deck(1, ENGLISH, None), "en")):
             job = await p.enrich(p.store.create(1, 2, "miss", parse_entry("miss", language), deck))
             assert job.meanings == {}
-        assert wiktionary == []
+        assert wiktionary == ["miss"]  # the English deck's base form (§23); the Spanish one asks elsewhere
+        wiktionary.clear()
         # Only the first term, with its article's part of speech first.
         entry = parse_entry("a miss, a run", "en")
         job = await p.enrich(p.store.create(1, 2, "a miss, a run", entry, SHARED))
@@ -244,7 +245,7 @@ async def test_failed_lookup_does_not_fail_the_word(real_pipeline):  # noqa: F81
     assert job.state is State.ENRICHED
     text, markup = choice_message(job)
     assert "⚠️ No meanings: the dictionary did not answer in time" in text
-    assert labels(markup) == [["📖 Other word…"], ["✅ Add", "✖️ Cancel"]]
+    assert labels(markup) == [["📖 Other word…"], ["✏️ Edit word"], ["✅ Add", "✖️ Cancel"]]
     assert note_fields(job, None)["Back"] == ""
 
 
@@ -272,7 +273,7 @@ async def test_ticking_meanings_until_the_note(real_pipeline, wiktionary):  # no
     assert "📖 <b>miss</b>\n✓ 1 · verb · To fail to hit, catch, grasp, etc.\n2 · verb · To avoid hitting." in args[1]
     assert "Synonyms: none" in args[1]
     assert labels(kwargs["reply_markup"]) == [
-        ["✓ 1", "2", "3", "4"], ["🔄 More meanings", "📖 Other word…"], ["✅ Add", "✖️ Cancel"],
+        ["✓ 1", "2", "3", "4"], ["🔄 More meanings", "📖 Other word…"], ["✏️ Edit word"], ["✅ Add", "✖️ Cancel"],
     ]
 
     async def press(data):

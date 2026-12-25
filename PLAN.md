@@ -1026,7 +1026,8 @@ Discussed 2026-12-24. For a typo (`lagra` → `largo`) or a form that should be 
     - The bot then fetches everything again (translation, audio, meanings, pictures) and repeats the duplicate check. The old album, tracks, ticks and selected picture go. The word keeps its place in the queue, and its comment stays.
     - **→ llevar**: a one-tap button when Wiktionary says the word is only a form of another. Checked 2026-12-24: freedictionaryapi.com answers "gerund of llevar" for `llevando` and "gerund of levar" for `levando`. `dictionary.py` asks only for English today, so the language goes into the URL. A failed lookup only means no button.
     - Typos get no suggestion; the user types the right word.
-    - To settle when building: whether a translation the user gave survives the edit, and whether the reply may use the full `word = translation = comment` form.
+    - Settled 2026-12-25: the reply may use the full `word = translation = comment` form. A translation or comment the user gave before stays unless the reply gives another; one from DeepL is fetched again.
+    - The base form button is only for an entry with one term, and not for spelling variants (`colour`). It drops the article: `las casas` becomes `casa`. The lookup gets 8 s at most. New column `base_form` in `jobs`.
     - Tests: the new word replaces everything, the comment and the place in the queue stay, a duplicate of the new word is asked about, `/cancel` while fetching, a restart, and the base form button.
 
     Telegram test: `lagra` → `largo`, `llevando` → **→ llevar**, `levando` in Portuguese.

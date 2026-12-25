@@ -2,7 +2,7 @@
 
 Pure functions: text and keyboards from a job, no sending. The choice message
 holds every button for one entry: a 🔊 block per term, the 📖 meanings, the pictures, then
-✅ Add / ✖️ Cancel (PLAN.md §13–14, §18, §20). It is rebuilt from the job after every change.
+✏️ Edit word and ✅ Add / ✖️ Cancel (PLAN.md §13–14, §18, §20, §23). It is rebuilt from the job after every change.
 """
 
 from __future__ import annotations
@@ -82,11 +82,18 @@ def picture_rows(job: Job, *, more: bool) -> list[list[Button]]:
     return [row, actions]
 
 
-def add_rows(job_id: int) -> list[list[Button]]:
-    """✅ Add, the one approval, and ✖️ Cancel: the last row of every choice message."""
-    return [[
-        Button("✅ Add", callback_data=f"add:{job_id}"),
-        Button("✖️ Cancel", callback_data=f"no:{job_id}"),
+MAX_BASE_FORM = 24  # characters on its button
+
+
+def add_rows(job: Job) -> list[list[Button]]:
+    """The end of every choice message: ✏️ Edit word, with the base form if there is one
+    (PLAN.md §23); then ✅ Add, the one approval, and ✖️ Cancel."""
+    edit = [Button("✏️ Edit word", callback_data=f"edit:{job.id}")]
+    if job.base_form:
+        edit.append(Button(f"→ {shorten(job.base_form, MAX_BASE_FORM)}", callback_data=f"base:{job.id}"))
+    return [edit, [
+        Button("✅ Add", callback_data=f"add:{job.id}"),
+        Button("✖️ Cancel", callback_data=f"no:{job.id}"),
     ]]
 
 
@@ -256,7 +263,7 @@ def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarku
             text += f"\nSearched: <i>{html.escape(job.image_query)}</i>"
         rows += picture_rows(job, more=not pictures_exhausted(job))
     text += waiting_line(waiting)
-    return text, InlineKeyboardMarkup(rows + add_rows(job.id))
+    return text, InlineKeyboardMarkup(rows + add_rows(job))
 
 
 # --- the Inbox (PLAN.md §16.5) ---
