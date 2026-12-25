@@ -46,7 +46,7 @@ UNFINISHED = (
 # Job attributes stored as JSON text in a column named <attribute>_json.
 JSON_FIELDS = (
     "terms", "audio_files", "image_candidates", "warnings", "image_paging", "seen_urls", "audio",
-    "picture_choice", "message_ids", "meanings",
+    "picture_choice", "message_ids", "meanings", "translations",
 )
 
 SCHEMA = """
@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     quote_position        INTEGER,
     meanings_json         TEXT NOT NULL DEFAULT '{}',
     base_form             TEXT,
+    translations_json     TEXT NOT NULL DEFAULT '{}',
     state                 TEXT NOT NULL,
     error                 TEXT,
     created_at            TEXT NOT NULL,
@@ -143,6 +144,8 @@ ADDED_COLUMNS = {
     "meanings_json": "TEXT NOT NULL DEFAULT '{}'",
     # PLAN.md §23
     "base_form": "TEXT",
+    # PLAN.md §24
+    "translations_json": "TEXT NOT NULL DEFAULT '{}'",
 }
 
 
@@ -197,6 +200,9 @@ class Job:
     # (dictionary.py). {} = the deck has no field for them.
     meanings: dict[str, Any]
     base_form: str | None  # "llevar" if the word is only a form of it ("llevando")
+    # 🌐 More translations: {"options": [{"text", "source", "pos", "meaning"}, …], "ticked": [0]},
+    # the first being the translation from before. {} = not asked for. ``translation`` has the ticked ones.
+    translations: dict[str, Any]
     state: State
     error: str | None
     created_at: str

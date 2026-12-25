@@ -546,7 +546,7 @@ async def test_last_batch_hides_more_and_then_says_no_more(real_pipeline, pictur
     context = SimpleNamespace(bot=bot, bot_data={"pipeline": p})
     await on_more(tap(f"more:{job.id}")[0], context)  # picture 4, the last
     rows = keyboard_rows(bot.calls[1][2]["reply_markup"])
-    assert rows[-3:] == [[f"search:{job.id}", f"own:{job.id}"], [f"edit:{job.id}"], [f"add:{job.id}", f"no:{job.id}"]]  # no More
+    assert rows[-4:] == [[f"search:{job.id}", f"own:{job.id}"], [f"trmore:{job.id}"], [f"edit:{job.id}"], [f"add:{job.id}", f"no:{job.id}"]]  # no More
 
     # A late tap on an older More button: nothing new, the buttons stay.
     bot = FakeBot()

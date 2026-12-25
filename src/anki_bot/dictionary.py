@@ -101,6 +101,18 @@ async def base_form(client: httpx.AsyncClient, word: str, language: str) -> str 
     return _base_form(senses, word)
 
 
+async def senses_of(client: httpx.AsyncClient, word: str, language: str, pos: tuple[str, ...] = ()) -> list[dict]:
+    """The meanings of ``word`` (of its base form, if it is only a form), without those
+    about grammar; only the ones with a part of speech in ``pos``, if there are any.
+    Raises DictionaryError."""
+    _, senses = await _find(client, word, language)
+    base = _base_form(senses, word)
+    if base:
+        _, senses = await _find(client, base, language)
+    senses = [s for s in senses if not _POINTER.match(_LABELS.sub("", s["text"])) and not _HEADING.search(s["text"])]
+    return [s for s in senses if s["pos"] in pos] or senses
+
+
 def _base_form(senses: list[dict], word: str) -> str | None:
     for sense in senses:
         match = _POINTER.match(_LABELS.sub("", sense["text"]))

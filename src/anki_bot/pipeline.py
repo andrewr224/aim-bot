@@ -31,12 +31,15 @@ from .decks import ENGLISH_ROLES, DeckConfig
 from .images import SearchResult, compress, find_candidates, image_query
 from .parser import entry_text, lookup_form, parse_entry, slugify
 from .store import UNFINISHED, Job, JobStore, State
-from .translate import DeepLTranslator, TranslationError, picture_english, translate_entry
+from .translate import DeepLTranslator, TranslationError, clean_translations, picture_english, translate_entry
 
 log = logging.getLogger(__name__)
 
 MAX_DUPLICATES_SHOWN = 5
 ALREADY_HANDLED = "This one is already handled."
+MEANINGS_ASKED = 24  # meanings sent to DeepL by More translations, one request each
+DEEPL_AT_ONCE = 4
+MAX_TRANSLATIONS = 10  # to choose from, with the one from before
 BASE_FORM_TIMEOUT = 8.0  # seconds; the button is not worth holding a word up for
 STALE_AFTER = timedelta(minutes=105)  # Forvo's mp3 links expire after about 2 h
 _SEARCH_SPECIALS = re.compile(r'([\\*_":])')
@@ -611,6 +614,78 @@ class Pipeline:
             (self.media_dir(job_id) / old).unlink(missing_ok=True)
         return True
 
+    # --- more translations (PLAN.md §24) ---
+
+    async def more_translations(self, job: Job) -> tuple[Job | None, str | None]:
+        """Translate the word once per meaning, with the meaning as DeepL's context, and
+        offer the different answers next to the translation it has, which stays ticked.
+
+        Returns (the updated job, a problem to tell). The job is None if nothing was saved:
+        it left AWAITING_CHOICE, or it all failed and can be tried again.
+        """
+        terms = job.entry.terms
+        try:
+            found = await asyncio.gather(*(
+                dictionary.senses_of(self.http, t.lookup, job.deck.language, article_pos(t, job.deck.language))
+                for t in terms
+            ))
+        except dictionary.DictionaryError as exc:
+            return None, f"Could not look the meanings up: {exc}."
+        each = max(1, MEANINGS_ASKED // len(terms))
+        asked = [(t, sense) for t, senses in zip(terms, found, strict=True) for sense in senses[:each]]
+        limit = asyncio.Semaphore(DEEPL_AT_ONCE)
+        target = job.deck.translate_to
+
+        async def ask(term, sense: dict) -> str:
+            async with limit:
+                texts = await self.translator.translate(
+                    [term.original], job.deck.lang.deepl_source, target, context=sense["text"]
+                )
+            return clean_translations(texts, target)
+
+        answers = await asyncio.gather(*(ask(*a) for a in asked), return_exceptions=True)
+        errors = [a for a in answers if isinstance(a, BaseException)]
+        for exc in errors:
+            if not isinstance(exc, TranslationError):
+                raise exc
+        options = [{"text": job.translation, "source": job.translation_source, "pos": "", "meaning": ""}]
+        seen = {job.translation.casefold(), *(p.strip().casefold() for p in job.translation.split(","))}
+        for (_, sense), text in zip(asked, answers, strict=True):
+            if isinstance(text, str) and text and text.casefold() not in seen:
+                seen.add(text.casefold())
+                options.append({"text": text, "source": "DeepL", "pos": sense["pos"], "meaning": sense["text"]})
+        log.info(
+            "job %s: %d meaning(s), %d failed -> %r", job.id, len(asked), len(errors), [o["text"] for o in options]
+        )
+        if errors and len(options) == 1:
+            return None, str(errors[0])
+        problem = f"Some meanings could not be translated: {errors[0]}" if errors else None
+        if len(options) == 1:
+            problem = f"No other translations found for “{job.word}”."
+        state = {"options": options[:MAX_TRANSLATIONS], "ticked": [0]}
+        if not self.store.transition(job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, translations=state):
+            return None, None
+        return self.store.get(job.id), problem
+
+    def tick_translation(self, job: Job, index: int) -> Job | None:
+        """Tick or untick an option; the note gets the ticked ones. None if the tap does
+        not apply, which includes unticking the last one."""
+        options = job.translations.get("options", [])
+        if not 0 <= index < len(options):
+            return None
+        ticked = sorted(set(job.translations["ticked"]) ^ {index})
+        if not ticked:
+            return None
+        chosen = [options[i] for i in ticked]
+        if not self.store.transition(
+            job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE,
+            translations={**job.translations, "ticked": ticked},
+            translation=", ".join(o["text"] for o in chosen),
+            translation_source=" + ".join(dict.fromkeys(o["source"] for o in chosen)),
+        ):
+            return None
+        return self.store.get(job.id)
+
     # --- another word: AWAITING_CHOICE → RECEIVED (PLAN.md §23) ---
 
     def edit_word(self, job: Job, text: str) -> Job | None:
@@ -628,7 +703,7 @@ class Pipeline:
             job.id, State.AWAITING_CHOICE, State.RECEIVED,
             raw_text=raw, word=entry.word, terms=[[t.original, t.lookup] for t in entry.terms],
             quote_position=None,  # the user's message does not contain the new text
-            translation=None, translation_source=None, allow_duplicate=False,
+            translation=None, translation_source=None, translations={}, allow_duplicate=False,
             audio=[], audio_files=[], meanings={}, base_form=None, warnings=[],
             image_candidates=[], image_query=None, image_paging={}, seen_urls=[], image_batch=0,
             picture_choice={}, chosen_image=None,
@@ -856,6 +931,16 @@ class Pipeline:
 
     def remove_media(self, job_id: int) -> None:
         shutil.rmtree(self.media_dir(job_id), ignore_errors=True)
+
+
+def article_pos(term, language: str) -> tuple[str, ...]:
+    """The parts of speech that the article typed before a term allows; () = any."""
+    if term.lookup == term.original:
+        return ()
+    article = term.original.split()[0].lower()
+    if language == "en" and article == "to":
+        return ("verb",)
+    return () if article == "lo" else ("noun", "proper noun")  # "lo bueno" is an adjective
 
 
 def describe(exc: BaseException) -> str:

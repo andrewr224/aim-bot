@@ -20,6 +20,12 @@ Send a word in a deck's topic, and the bot does what that deck's cards need:
 5. adds the note to Anki when you tap **✅ Add**, with the selected picture
    and recordings. **✖️ Cancel** drops the word.
 
+**🌐 More translations** is for a word with several meanings: it translates each
+meaning Wiktionary lists and shows the different answers with the meaning they
+came from. Tick as many as you want; the card gets them all, as in
+`звук, здоровий`. Check them, since DeepL sometimes misses the meaning. The
+pictures do not change; use **🔍 Search** for that.
+
 **✏️ Edit word** changes the word, for a typo like `lagra`: reply with the right
 one, and the bot fetches everything again. A translation or comment you gave
 stays, unless the reply gives another (`largo = long`). If Wiktionary says the

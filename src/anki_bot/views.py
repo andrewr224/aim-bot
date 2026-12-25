@@ -1,8 +1,8 @@
 """How jobs look in Telegram: the choice message, audio captions and /speakers.
 
 Pure functions: text and keyboards from a job, no sending. The choice message
-holds every button for one entry: a 🔊 block per term, the 📖 meanings, the pictures, then
-✏️ Edit word and ✅ Add / ✖️ Cancel (PLAN.md §13–14, §18, §20, §23). It is rebuilt from the job after every change.
+holds every button for one entry: a 🔊 block per term, the 📖 meanings, the pictures, the
+translations, then ✏️ Edit word and ✅ Add / ✖️ Cancel (PLAN.md §13–14, §18, §20, §23–24). It is rebuilt from the job after every change.
 """
 
 from __future__ import annotations
@@ -226,6 +226,35 @@ def meaning_rows(job: Job) -> list[list[Button]]:
     return rows
 
 
+# --- more translations (PLAN.md §24) ---
+
+TRANSLATION_LENGTH = 30  # characters, on a button and in its line
+GLOSS_LENGTH = 40
+TRANSLATIONS_PER_ROW = 2
+
+
+def translations_text(job: Job) -> str:
+    """🌐 what each answer was a translation of, for the user to judge it."""
+    lines = []
+    for i, option in enumerate(job.translations["options"]):
+        parts = [shorten(option["text"], TRANSLATION_LENGTH), option["pos"], shorten(option["meaning"], GLOSS_LENGTH)]
+        lines.append(tick(html.escape(" · ".join(p for p in parts if p)), i in job.translations["ticked"]))
+    return "🌐 <b>Translations</b>\n" + "\n".join(lines)
+
+
+def translation_rows(job: Job) -> list[list[Button]]:
+    if not job.translations:
+        return [[Button("🌐 More translations", callback_data=f"trmore:{job.id}")]]
+    options = job.translations["options"]
+    if len(options) < 2:  # asked, and nothing else was found
+        return []
+    buttons = [
+        Button(tick(shorten(o["text"], TRANSLATION_LENGTH), i in job.translations["ticked"]), callback_data=f"tr:{job.id}:{i}")
+        for i, o in enumerate(options)
+    ]
+    return [buttons[i:i + TRANSLATIONS_PER_ROW] for i in range(0, len(buttons), TRANSLATIONS_PER_ROW)]
+
+
 # --- the choice message ---
 
 
@@ -262,6 +291,10 @@ def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarku
         if job.image_query:
             text += f"\nSearched: <i>{html.escape(job.image_query)}</i>"
         rows += picture_rows(job, more=not pictures_exhausted(job))
+    if translation:
+        if len(job.translations.get("options", [])) > 1:
+            text += "\n\n" + translations_text(job)
+        rows += translation_rows(job)
     text += waiting_line(waiting)
     return text, InlineKeyboardMarkup(rows + add_rows(job))
 

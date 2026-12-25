@@ -1059,7 +1059,12 @@ So the context should be a definition rather than a part of speech, and the answ
     - Ticking does not change the pictures by itself; see "Several pictures" in §25.
     - Tests: repeats merged, ticks surviving a restart, no meanings found, a DeepL failure on one of them.
 
-    **Open: the user's own translation.** Not decided, left for later. Perhaps the most useful way is to edit the whole translation field as one text, rather than adding to or replacing DeepL's.
+    Settled 2026-12-25:
+    - The translation the card has, whether DeepL's or the user's, is the first option and stays ticked; the last tick cannot be removed. Each answer is shown with the meaning it came from.
+    - Meanings that are only grammar ("plural of …") are not asked, and an article picks the part of speech: `to sound` asks only the verbs, `el largo` only the nouns. At most 24 meanings and 10 options. New column `translations_json` in `jobs`.
+    - Every deck uses DeepL, also Spanish or Portuguese into English, where it misses some meanings that Wiktionary states outright (`largo`: "length").
+
+    **Open: typing one's own translation in the choice message.** Not decided, left for later. Perhaps the most useful way is to edit the whole translation field as one text, rather than adding to or replacing DeepL's.
 
     Telegram test: `sound`, `banco`, `largo`.
 

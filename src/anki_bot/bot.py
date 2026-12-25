@@ -1323,6 +1323,47 @@ async def on_meaning_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Mess
         await say(bot, pipeline, job, f"“{found['word']}” was not found in Wiktionary.")
 
 
+# --- more translations (PLAN.md §24): AWAITING_CHOICE → AWAITING_CHOICE ---
+
+
+async def on_more_translations(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """🌐 More translations: one per meaning of the word, to tick."""
+    query, pipeline, job = await edit_tap(update, context)
+    if job is None:
+        return
+    if job.translations or not job.translation:  # a second tap
+        await best_effort(query.answer(), "answer the tap")
+        await refresh_choice(query, pipeline, job)
+        return
+    await best_effort(query.answer("Looking for more translations…"), "answer the tap")
+    pipeline.busy.add(job.id)
+    try:
+        updated, problem = await pipeline.more_translations(job)
+    except Exception as exc:
+        log.exception("job %s: more translations failed", job.id)
+        updated, problem = None, f"More translations failed: {describe(exc)}"
+    finally:
+        pipeline.busy.discard(job.id)
+    if updated is not None:
+        await refresh_choice(query, pipeline, updated)
+    if problem:
+        await say(context.bot, pipeline, job, f"⚠️ {problem}")
+
+
+async def on_translation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tick or untick a translation. The pictures stay as they are."""
+    query, pipeline, job = await edit_tap(update, context)
+    if job is None:
+        return
+    index = int(query.data.split(":")[2])
+    if job.translations.get("ticked") == [index]:
+        await best_effort(query.answer("Tick another one first: the card needs a translation."), "answer the tap")
+        return
+    updated = pipeline.tick_translation(job, index)
+    await best_effort(query.answer(), "answer the tap")
+    await refresh_choice(query, pipeline, updated or job)
+
+
 # --- another word (PLAN.md §23): AWAITING_CHOICE → RECEIVED ---
 
 EDIT_PROMPT_KIND = "edit_word"
@@ -1331,7 +1372,7 @@ EDIT_PLACEHOLDER = "the word, or word = translation"
 
 
 async def edit_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """(query, pipeline, job) for ✏️ or →; the job is None if the tap no longer applies,
+    """(query, pipeline, job) for ✏️, → or 🌐; the job is None if the tap no longer applies,
     and the tap is then already answered."""
     query = update.callback_query
     pipeline: Pipeline = context.bot_data["pipeline"]
@@ -1783,6 +1824,8 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CallbackQueryHandler(on_other_word, pattern=r"^aword:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_meaning, pattern=r"^(mean:\d+:\d+|mmore:\d+|msyn:\d+)$"))
     app.add_handler(CallbackQueryHandler(on_meaning_word, pattern=r"^mword:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_more_translations, pattern=r"^trmore:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_translation, pattern=r"^tr:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_edit, pattern=r"^edit:\d+$"))
     app.add_handler(CallbackQueryHandler(on_base_form, pattern=r"^base:\d+$"))
     app.add_handler(CallbackQueryHandler(on_speaker_button, pattern=r"^spk:[pbr]:\d+$"))
