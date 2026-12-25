@@ -31,7 +31,7 @@ from .decks import ENGLISH_ROLES, DeckConfig
 from .images import SearchResult, compress, find_candidates, image_query
 from .parser import lookup_form, slugify
 from .store import UNFINISHED, Job, JobStore, State
-from .translate import PICTURE_LANGUAGE, DeepLTranslator, TranslationError, translate_entry
+from .translate import DeepLTranslator, TranslationError, picture_english, translate_entry
 
 log = logging.getLogger(__name__)
 
@@ -201,18 +201,18 @@ class Pipeline:
         return self.store.get(job.id)
 
     async def _picture_query(self, job: Job, translation: str | None) -> tuple[str, list[str]]:
-        """(words to search pictures for, warnings): the translation, in whatever language
-        it is, or the English if the word has none."""
+        """(words to search pictures for, warnings): English, which the picture sites
+        understand best. It is the word itself, the translation, or one more request."""
         lookup = job.entry.terms[0].lookup
         if job.deck.language == "en":
             return lookup, []
-        if translation:
+        if translation and job.deck.translate_to.startswith("EN"):
             return image_query(translation, lookup), []
         try:
-            english, _ = await translate_entry(job.entry, self.translator, job.deck, PICTURE_LANGUAGE)
+            english = await picture_english(job.entry, self.translator, job.deck)
         except TranslationError as exc:
-            # No field needs this translation, so it does not fail the job.
-            return lookup, [f"Pictures: searched without a translation ({exc})"]
+            # The card does not need the English, so this does not fail the job.
+            return image_query(translation, lookup), [f"Pictures: not searched in English ({exc})"]
         return image_query(english, lookup), []
 
     async def _search(self, query: str, paging: dict | None = None, seen: list[str] = ()) -> SearchResult:

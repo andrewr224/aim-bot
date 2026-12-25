@@ -51,7 +51,7 @@ class FakeTranslator:
     def __init__(self, fail=False):
         self.fail = fail
 
-    async def translate(self, texts, source, target):
+    async def translate(self, texts, source, target, context=None):
         if self.fail:
             raise TranslationError("DeepL quota for this month is used up.")
         return [f"the {t.split()[-1]}-en" for t in texts]
@@ -841,9 +841,11 @@ class RecordingTranslator(FakeTranslator):
     def __init__(self, fail=False):
         super().__init__(fail)
         self.calls = []
+        self.contexts = []
 
-    async def translate(self, texts, source, target):
+    async def translate(self, texts, source, target, context=None):
         self.calls.append((texts, source, target))
+        self.contexts.append(context)
         return await super().translate(texts, source, target)
 
 
@@ -878,10 +880,11 @@ async def test_no_audio_field_means_no_forvo(forvo_pipeline):
     # No translation field: translated for the search only, unless the user gave it.
     ("pt", {"F": ["word"], "B": ["picture"]}, "EN-US", "o gato", "gato-en", ["EN-US"]),
     ("pt", {"F": ["word"], "B": ["picture"]}, "EN-US", "o gato = cat", "cat", []),
-    # The translation is searched as it is, in any language.
-    ("pt", {"F": ["word"], "B": ["picture", "translation"]}, "ES", "o gato = el gato", "el gato", []),
-    ("es", {"F": ["word"], "B": ["picture", "translation"]}, "UK", "el gato = кіт", "кіт", []),
+    # Translated into English: the translation, as it is.
+    ("es", {"F": ["word"], "B": ["picture", "translation"]}, "EN-GB", "el gato", "gato-en", ["EN-GB"]),
     ("es", {"F": ["word"], "B": ["picture"]}, "EN-US", "el gato = кіт", "кіт", []),
+    # Translated into anything else: one more request, for the English.
+    ("es", {"F": ["word"], "B": ["picture", "translation"]}, "UK", "el gato", "gato-en", ["UK", "EN-US"]),
 ])
 async def test_what_pictures_are_searched_for(make_pipeline, language, fields, target, text, query, targets):
     translator = RecordingTranslator()
@@ -892,12 +895,50 @@ async def test_what_pictures_are_searched_for(make_pipeline, language, fields, t
     assert [(source, t) for _, source, t in translator.calls] == [(language.upper(), t) for t in targets]
 
 
+@pytest.mark.parametrize("target, source", [("UK", "UK"), ("PT-BR", "PT"), ("ES-419", "ES")])
+async def test_own_translation_is_what_becomes_english(make_pipeline, target, source):
+    translator = RecordingTranslator()
+    p = make_pipeline(translator)
+    deck = DeckConfig("D", "N", "es", {"F": ["word"], "B": ["picture", "translation"]}, translate_to=target)
+    job = await p.enrich(intake_for(p, deck, "banco = лавка"))
+    assert translator.calls == [(["лавка"], source, "EN-US")] and translator.contexts == ["banco"]
+    assert p.searches == ["лавка-en"]
+    assert (job.translation, job.translation_source) == ("лавка", "you")
+    assert note_fields(job, None)["B"] == "лавка"
+
+
+async def test_english_for_pictures_does_not_reach_the_note(make_pipeline):
+    class Translator(FakeTranslator):
+        async def translate(self, texts, source, target, context=None):
+            return ["кіт" if target == "UK" else "the cat"]
+
+    p = make_pipeline(Translator())
+    deck = DeckConfig("D", "N", "es", {"F": ["word"], "B": ["picture", "translation"]}, translate_to="UK")
+    job = await p.enrich(intake_for(p, deck, "el gato"))
+    assert (job.translation, job.image_query, p.searches) == ("кіт", "cat", ["cat"])
+    assert note_fields(job, None)["B"] == "кіт"
+
+
+async def test_failed_english_searches_the_translation(make_pipeline):
+    class Translator(FakeTranslator):
+        async def translate(self, texts, source, target, context=None):
+            if target == "UK":
+                return ["кіт"]
+            raise TranslationError("DeepL failed: timeout")
+
+    p = make_pipeline(Translator())
+    deck = DeckConfig("D", "N", "es", {"F": ["word"], "B": ["picture", "translation"]}, translate_to="UK")
+    job = await p.enrich(intake_for(p, deck, "el gato"))
+    assert job.state is State.ENRICHED and p.searches == ["кіт"]
+    assert job.warnings[0] == "Pictures: not searched in English (DeepL failed: timeout)"
+
+
 async def test_failed_search_translation_does_not_fail_the_job(make_pipeline):
     p = make_pipeline(FakeTranslator(fail=True))
     deck = DeckConfig("D", "N", "pt", {"F": ["word"], "B": ["picture"]})
     job = await p.enrich(intake_for(p, deck, "o gato"))
     assert job.state is State.ENRICHED and p.searches == ["gato"]
-    assert "searched without a translation" in job.warnings[0]
+    assert "not searched in English" in job.warnings[0]
 
 
 def test_fields_with_several_roles_or_none(tmp_path):

@@ -14,7 +14,7 @@ from .parser import Entry
 
 log = logging.getLogger(__name__)
 
-PICTURE_LANGUAGE = "EN-US"  # to search pictures in when a word has no translation
+PICTURE_LANGUAGE = "EN-US"  # to search pictures in (PLAN.md §22)
 
 _LEADING_ARTICLE = re.compile(r"^(?:the|a|an)\s+(?=\S)", re.IGNORECASE)
 
@@ -46,10 +46,13 @@ class DeepLTranslator:
             api_key, max_retries=1, timeout_s=15.0, send_platform_info=False
         )
 
-    async def translate(self, texts: list[str], source: str, target: str) -> list[str]:
+    async def translate(
+        self, texts: list[str], source: str, target: str, context: str | None = None
+    ) -> list[str]:
+        """``context`` is not translated; it only helps DeepL pick the right sense."""
         try:
             results = await asyncio.to_thread(
-                self._client.translate_text, texts, source_lang=source, target_lang=target
+                self._client.translate_text, texts, source_lang=source, target_lang=target, context=context
             )
         except deepl.QuotaExceededException as exc:
             raise TranslationError("DeepL quota for this month is used up.") from exc
@@ -77,3 +80,18 @@ async def translate_entry(
     if not translation:
         raise TranslationError("DeepL returned an empty translation.")
     return translation, "DeepL"
+
+
+async def picture_english(entry: Entry, translator: DeepLTranslator, deck: DeckConfig) -> str:
+    """The English to search pictures with; the card never gets it.
+
+    A translation the user gave is translated itself, with the word as context. The other
+    way round is not enough: "banco" with the context "лавка" is still "bank" to DeepL.
+    """
+    if entry.translation is None:
+        english, _ = await translate_entry(entry, translator, deck, PICTURE_LANGUAGE)
+        return english
+    source = deck.translate_to.split("-")[0]  # DeepL has no regional source languages
+    texts = await translator.translate([entry.translation], source, PICTURE_LANGUAGE, context=entry.word)
+    log.info("DeepL, for pictures: %r (%r) -> %r", entry.translation, entry.word, texts)
+    return clean_translations(texts)

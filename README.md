@@ -9,10 +9,11 @@ Send a word in a deck's topic, and the bot does what that deck's cards need:
    want (the first is ticked already), or **🔄 More audio**, **🚫 No audio**
    or **🔍 Other word…**. The bot learns which speakers you like from your
    picks and puts them first next time;
-3. shows up to four pictures (Pexafy, then Pixabay). Tap one to select it
+3. shows up to four pictures (Pexafy, then Pixabay), searched in English
+   whatever the card is translated into. Tap one to select it
    (✓); **No picture** is selected to start with. If none fits, **🔄 More**
    shows the next ones, and **🔍 Search** (or a reply to the choice message)
-   searches for your own words. You can also send your own GIF, photo or
+   searches for exactly what you type. You can also send your own GIF, photo or
    video (see below);
 4. for English words, can show their meanings and synonyms from Wiktionary (see
    below);

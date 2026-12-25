@@ -899,7 +899,7 @@ The comment is what follows the **second** separator. With no translation, the t
 
 ## 20. Definitions and synonyms for English (milestone 20)
 
-English decks can get a definition and synonyms from Wiktionary. Spanish and Portuguese are left for later (§22). No paid service and no AI.
+English decks can get a definition and synonyms from Wiktionary. Spanish and Portuguese are left for later (§25). No paid service and no AI.
 
 ### 20.1 Source (checked 2026-12-19)
 
@@ -1004,7 +1004,67 @@ Words can be translated into Ukrainian, chosen per deck in `/setup` → **Transl
 
 A deck has one target language, as today. Words already added keep their old translation, and words already waiting keep the deck's settings from when they were sent.
 
-## 22. Ideas for later versions
+## 22. Pictures searched in English (milestone 24)
 
+Discussed 2026-12-24. Today pictures are searched with the card's translation, so a deck translated into Ukrainian searches in Ukrainian, which Pixabay mostly does not understand (§21.1). This reverses the `_picture_query` choice of §21.2.
+
+24. **Pictures in English.**
+    - `pipeline.py`, `_picture_query`: English decks search the word itself and decks translated into English search the translation, both as today. Any other target gets one extra DeepL request for the English, used only for the search. The card keeps its own translation.
+    - If that request fails, search with the translation and show a warning; the word does not fail.
+    - A translation the user gave steers the English: `banco = лавка` must find benches, not banks. So that translation itself is translated into English, with the word as DeepL's `context`. Checked 2026-12-25: `banco` with the context `лавка` is still "bank", but `лавка` is "bench"; with the word as context `сумувати` (`echar de menos`) is "to miss" rather than "to be sad".
+    - 🔍 Search keeps searching exactly what the user types.
+    - Tests: which text is searched for each kind of deck, the failure, and that the note's translation does not change. README: the search language.
+
+    Telegram test, on a deck translated into Ukrainian: `el gato`, `la alacena`, `banco = лавка`.
+
+## 23. Changing the current word (milestone 25)
+
+Discussed 2026-12-24. For a typo (`lagra` → `largo`) or a form that should be the base form (`llevando` → `llevar`). Only the word waiting for its choice now; notes already in Anki are not touched (§25).
+
+25. **Edit word.**
+    - **✏️ Edit word** in the choice message asks for the new word with a reply prompt, like 🔍 Search.
+    - The bot then fetches everything again (translation, audio, meanings, pictures) and repeats the duplicate check. The old album, tracks, ticks and selected picture go. The word keeps its place in the queue, and its comment stays.
+    - **→ llevar**: a one-tap button when Wiktionary says the word is only a form of another. Checked 2026-12-24: freedictionaryapi.com answers "gerund of llevar" for `llevando` and "gerund of levar" for `levando`. `dictionary.py` asks only for English today, so the language goes into the URL. A failed lookup only means no button.
+    - Typos get no suggestion; the user types the right word.
+    - To settle when building: whether a translation the user gave survives the edit, and whether the reply may use the full `word = translation = comment` form.
+    - Tests: the new word replaces everything, the comment and the place in the queue stay, a duplicate of the new word is asked about, `/cancel` while fetching, a restart, and the base form button.
+
+    Telegram test: `lagra` → `largo`, `llevando` → **→ llevar**, `levando` in Portuguese.
+
+## 24. More translations (milestone 26)
+
+Discussed 2026-12-24. A word can mean several things: `sound` is `звук`, but as an adjective also `стійкий`.
+
+### 24.1 What DeepL gives (checked 2026-12-24)
+
+One translation per request, with no alternatives. A meaning passed as `context` changes the answer:
+
+| Word | Context | Answer |
+|---|---|---|
+| sound | none | звук |
+| sound | in good condition; healthy | здоровий |
+| sound | adjective | звуковий (wrong sense) |
+| sound | verb: to make a noise | звук (wrong, a noun) |
+| banco | none | банк |
+| banco | bench, seat for several people | лавка |
+
+So the context should be a definition rather than a part of speech, and the answers still need the user's eye. `стійкий` never came up. Wiktionary has meanings in English for Spanish and Portuguese words too, but its own Ukrainian translations are too sparse to use (`sound`: only two of the words; `cupboard`: none).
+
+### 24.2 Changes
+
+26. **More translations.**
+    - **🌐 More translations** in the choice message: take the word's meanings from Wiktionary, ask DeepL once per meaning with the meaning as `context`, a few at a time, and show the different answers to tick. Nothing extra is requested until the tap.
+    - Several can be ticked; the note gets them joined with `, `, as in `звук, здоровий`.
+    - Ticking does not change the pictures by itself; see "Several pictures" in §25.
+    - Tests: repeats merged, ticks surviving a restart, no meanings found, a DeepL failure on one of them.
+
+    **Open: the user's own translation.** Not decided, left for later. Perhaps the most useful way is to edit the whole translation field as one text, rather than adding to or replacing DeepL's.
+
+    Telegram test: `sound`, `banco`, `largo`.
+
+## 25. Ideas for later versions
+
+- **Several pictures for a word with several translations:** when a card holds more than one translation, it should be able to hold a picture for each. Wanted, details not discussed yet. Today a job selects one picture (`picture_choice`). Belongs with §24.
+- **Updating cards already in Anki:** for example adding missing audio or pictures, or replacing a picture. Wanted, details not discussed yet.
 - **Definitions for Spanish and Portuguese:** Wiktionary through the same service explains these words in English, which mostly repeats the translation. For definitions in the language itself, rae-api.com (unofficial; 100 requests a day, 5,000 with a free key) works for Spanish words, but it had neither phrase tried. Dicionário Aberto works for Portuguese but is dated (no `geladeira`). An AI model could pick the meaning and simplify the wording, for a small cost.
 
