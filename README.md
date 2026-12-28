@@ -195,8 +195,18 @@ their own bot token and their own copy. [Setup](#setup) explains each step.
 
 If the bot does not answer, look at `journalctl --user -u anki-bot -n 50`.
 
-To update: `git pull`, `podman build -t anki-bot .`, then
-`systemctl --user restart anki-bot`.
+### Updating
+
+```sh
+./update.sh
+```
+
+It gets the newest version, rebuilds the image and restarts the bot. Your
+`.env`, decks and waiting words are kept. If a step fails before the restart,
+the bot keeps running the old version. If your copy has no `update.sh` yet, run
+`git pull` once first.
+
+With Docker, run `git pull && docker compose up -d --build` instead.
 
 ## Setup
 
