@@ -58,13 +58,22 @@ from .parser import (
     parse_message,
     utf16_length,
 )
-from .pipeline import ALREADY_HANDLED, DuplicateFound, Match, Pipeline, describe, format_summary, format_waiting
+from .pipeline import (
+    ALREADY_HANDLED,
+    MAX_PICTURES,
+    TOO_MANY_PICTURES,
+    DuplicateFound,
+    Match,
+    Pipeline,
+    describe,
+    format_summary,
+    format_waiting,
+)
 from .views import (
     audio_caption,
     choice_message,
     deck_question,
     format_entry,  # noqa: F401  (used by tests)
-    selected_number,
     shorten,
     speakers_view,
     term_label,
@@ -1018,6 +1027,9 @@ async def on_own(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if job is None or job.state is not State.AWAITING_CHOICE:
         await already_handled(query)
         return
+    if len(job.picture_choice) >= MAX_PICTURES:
+        await best_effort(query.answer(TOO_MANY_PICTURES), "answer the tap")
+        return
     await best_effort(query.answer(), "answer the tap")
     prompt = await ask_for_text(
         context.bot, pipeline.store, job, OWN_PROMPT.format(word=job.word), OWN_PLACEHOLDER
@@ -1073,7 +1085,7 @@ def job_for_file(pipeline: Pipeline, message: Message) -> tuple[Job | None, str]
 
 
 async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A GIF, photo or video: select it as the waiting word's picture (PLAN.md §18.2)."""
+    """A GIF, photo or video: add it to the waiting word's selected pictures (PLAN.md §27)."""
     message = update.effective_message
     pipeline: Pipeline = context.bot_data["pipeline"]
     # An album arrives as one message per item: use the first and ignore the others.
@@ -1093,6 +1105,9 @@ async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if job.id in pipeline.busy:
         await message.reply_text("Still fetching. Try again in a moment.")
+        return
+    if len(job.picture_choice) >= MAX_PICTURES:
+        await message.reply_text(TOO_MANY_PICTURES)
         return
     if (attached.file_size or 0) > MAX_DOWNLOAD:
         await message.reply_text("That file is too big: Telegram lets bots download at most 20 MB.")
@@ -1494,7 +1509,8 @@ async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def on_select(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A tap on [1]–[4] or No picture: move the ✓. Nothing is added until ✅ Add (PLAN.md §18.2)."""
+    """A tap on [1]–[4], on a picture selected earlier, or on No picture: change the ✓s.
+    Nothing is added until ✅ Add (PLAN.md §18.2, §27)."""
     query = update.callback_query
     action, job_id, *rest = query.data.split(":")
     pipeline: Pipeline = context.bot_data["pipeline"]
@@ -1505,12 +1521,15 @@ async def on_select(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if job.id in pipeline.busy:
         await best_effort(query.answer(BUSY), "answer a tap")
         return
+    if action == "unpick":
+        pipeline.drop_picture(job, rest[0])  # False on a second tap: show the choice as it is
+        await best_effort(query.answer(), "answer the tap")
+        await refresh_choice(query, pipeline, pipeline.store.get(job.id))
+        return
     # pick:<job>:<batch>:<n>, or pick:<job>:<n> from a picker sent before batches existed.
     number = int(rest[-1]) if action == "pick" else None
     batch = int(rest[0]) if action == "pick" and len(rest) == 2 else 0
-    if (number is None and not job.picture_choice) or (
-        number is not None and batch == job.image_batch and selected_number(job) == number
-    ):
+    if number is None and not job.picture_choice:
         await best_effort(query.answer(), "answer the tap")  # already selected
         return
     pipeline.busy.add(job.id)  # an Add during the compression waits for it
@@ -1855,7 +1874,7 @@ def build_application(settings: Settings) -> Application:
     )
     # New messages only: editing an old caption must not send its picture again.
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & files, on_file))
-    app.add_handler(CallbackQueryHandler(on_select, pattern=r"^(pick|skip):\d+"))
+    app.add_handler(CallbackQueryHandler(on_select, pattern=r"^(pick|skip|unpick):\d+"))
     app.add_handler(CallbackQueryHandler(on_add, pattern=r"^add:\d+$"))
     app.add_handler(CallbackQueryHandler(on_deck, pattern=r"^deck:\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(on_cancel_choice, pattern=r"^no:\d+$"))

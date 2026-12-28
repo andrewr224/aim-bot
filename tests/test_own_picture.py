@@ -84,13 +84,13 @@ async def test_file_for_the_only_waiting_word(real_pipeline, added, kind, mime):
     after = p.store.get(job.id)
     # Selected, not added: ✅ Add approves it (PLAN.md §18.2).
     assert (after.state, added, sent) == (State.AWAITING_CHOICE, [], [])
-    name = after.picture_choice["file"]
-    assert after.picture_choice["own"] and name.startswith("pic_correr_") and name.endswith(".webp")
+    name = after.picture_choice[0]["file"]
+    assert after.picture_choice[0]["own"] and name.startswith("pic_correr_") and name.endswith(".webp")
     assert (p.media_dir(job.id) / name).read_bytes() == b"webp:data of f"
     ((call, args, kwargs),) = [c for c in ctx.bot.calls if c[0] == "edit_message_text"]
     assert args[2] == 50 and "🖼 Your picture" in args[0]
-    own = [b.text for row in kwargs["reply_markup"].inline_keyboard for b in row if b.callback_data.startswith("own:")]
-    assert own == ["✓ 📎 My own"]
+    buttons = [b.text for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    assert "✓ Yours" in buttons and "📎 My own" in buttons
     assert not p.busy
 
     await on_add(tap(f"add:{job.id}")[0], ctx)
@@ -135,7 +135,7 @@ async def test_button_prompt_and_reply_after_restart(real_pipeline, added):  # n
 
 
 def own_picture(p, job):
-    return p.store.get(job.id).picture_choice.get("own", False)
+    return any(c.get("own") for c in p.store.get(job.id).picture_choice)
 
 
 def deleted(ctx):
@@ -220,7 +220,18 @@ async def test_album_uses_only_its_first_item(real_pipeline, added):  # noqa: F8
     for n in range(3):
         await on_file(message(sent, "photo", file_id=f"f{n}", group="g1"), ctx)
     assert sent == []
-    assert (p.media_dir(job.id) / p.store.get(job.id).picture_choice["file"]).read_bytes() == b"webp:data of f0"
+    assert (p.media_dir(job.id) / p.store.get(job.id).picture_choice[0]["file"]).read_bytes() == b"webp:data of f0"
+
+
+async def test_a_second_file_joins_the_first_up_to_four(real_pipeline, added):  # noqa: F811
+    p, sent = real_pipeline, []
+    job = word(p, "correr = to run", 10, 50)
+    ctx = context(p)
+    for n in range(5):
+        await on_file(message(sent, file_id=f"f{n}"), ctx)
+    files = [(p.media_dir(job.id) / c["file"]).read_bytes() for c in p.store.get(job.id).picture_choice]
+    assert files == [f"webp:data of f{n}".encode() for n in range(4)]
+    assert sent == ["A card holds up to 4 pictures. Untick one first."]
 
 
 async def test_cancel_during_the_conversion_wins(real_pipeline, added, monkeypatch):  # noqa: F811

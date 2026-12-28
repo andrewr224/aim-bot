@@ -16,7 +16,7 @@ from . import audio as au
 from . import dictionary
 from .languages import LANGUAGES
 from .parser import Entry
-from .pipeline import pictures_exhausted
+from .pipeline import picture_token, pictures_exhausted
 from .store import Deck, Job
 from .topics import topic_name
 
@@ -38,25 +38,24 @@ def format_entry(entry: Entry, translation: str | None, source: str | None) -> s
     return "\n".join(lines)
 
 
-# --- pictures (PLAN.md §18.2) ---
+# --- pictures (PLAN.md §18.2, §27) ---
 
 
-def selected_number(job: Job) -> int | None:
-    """The selected picture's button, if it is one of the pictures shown now."""
-    choice = job.picture_choice
-    if "n" in choice and choice.get("batch") == job.image_batch:
-        return choice["n"]
-    return None
+def selected_numbers(job: Job) -> set[int]:
+    """The selected pictures' buttons, for those among the pictures shown now."""
+    return {c["n"] for c in job.picture_choice if "n" in c and c["batch"] == job.image_batch}
+
+
+def picture_name(job: Job, choice: dict) -> str:
+    if choice.get("own"):
+        return "your picture"
+    return f"{choice['n']}" if choice["batch"] == job.image_batch else f"{choice['n']} (earlier batch)"
 
 
 def picture_line(job: Job) -> str:
-    choice = job.picture_choice
-    if choice.get("own"):
-        return "🖼 Your picture"
-    if "n" in choice:
-        earlier = "" if selected_number(job) else " (earlier batch)"
-        return f"🖼 {choice['n']}{earlier}"
-    return "🖼 No picture"
+    """The selected pictures, in the card's order."""
+    names = ", ".join(picture_name(job, c) for c in job.picture_choice) or "No picture"
+    return f"🖼 {names[0].upper()}{names[1:]}"
 
 
 def tick(label: str, ticked: bool) -> str:
@@ -64,22 +63,30 @@ def tick(label: str, ticked: bool) -> str:
 
 
 def picture_rows(job: Job, *, more: bool) -> list[list[Button]]:
-    """[1]–[4] and No picture, one of them ✓; then More, Search and My own.
+    """[1]–[4] and No picture, ✓ on the selected ones; a button to untick each selected
+    picture that is not shown now; then More, Search and My own.
 
     The picture buttons carry the batch number, so a late tap on an older
     choice message cannot select a picture from the newest batch.
     """
-    selected = selected_number(job)
+    selected = selected_numbers(job)
     row = [
-        Button(tick(str(i), selected == i), callback_data=f"pick:{job.id}:{job.image_batch}:{i}")
+        Button(tick(str(i), i in selected), callback_data=f"pick:{job.id}:{job.image_batch}:{i}")
         for i in range(1, len(job.image_candidates) + 1)
     ]
     row.append(Button(tick("No picture", not job.picture_choice), callback_data=f"skip:{job.id}"))
+    others = [
+        Button(
+            "✓ Yours" if c.get("own") else f"✓ {c['n']} (earlier)",
+            callback_data=f"unpick:{job.id}:{picture_token(c)}",
+        )
+        for c in job.picture_choice if c.get("own") or c["batch"] != job.image_batch
+    ]
     actions = [Button("🔍 Search", callback_data=f"search:{job.id}")]
     if more:
         actions.insert(0, Button("🔄 More", callback_data=f"more:{job.id}"))
-    actions.append(Button(tick("📎 My own", bool(job.picture_choice.get("own"))), callback_data=f"own:{job.id}"))
-    return [row, actions]
+    actions.append(Button("📎 My own", callback_data=f"own:{job.id}"))
+    return [r for r in (row, others, actions) if r]
 
 
 MAX_BASE_FORM = 24  # characters on its button
@@ -266,7 +273,7 @@ def waiting_line(waiting: int) -> str:
 
 
 def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarkup]:
-    """The entry, warnings, a 🔊 line per term, the meanings, the selected picture and the
+    """The entry, warnings, a 🔊 line per term, the meanings, the selected pictures and the
     count of words waiting, with every button (PLAN.md §18.1). Nothing is added until ✅ Add.
 
     ``waiting`` is the number of words queued behind this one in its topic.

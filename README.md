@@ -10,14 +10,15 @@ Send a word in a deck's topic, and the bot does what that deck's cards need:
    or **🔍 Other word…**. The bot learns which speakers you like from your
    picks and puts them first next time;
 3. shows up to four pictures (Pexafy, then Pixabay), searched in English
-   whatever the card is translated into. Tap one to select it
-   (✓); **No picture** is selected to start with. If none fits, **🔄 More**
+   whatever the card is translated into. Tap the ones you
+   want (✓), up to four, also from different searches; the card shows them in
+   the order you ticked them. To start with there is none. If none fits, **🔄 More**
    shows the next ones, and **🔍 Search** (or a reply to the choice message)
    searches for exactly what you type. You can also send your own GIF, photo or
    video (see below);
 4. for English words, can show their meanings and synonyms from Wiktionary (see
    below);
-5. adds the note to Anki when you tap **✅ Add**, with the selected picture
+5. adds the note to Anki when you tap **✅ Add**, with the selected pictures
    and recordings. **✖️ Cancel** drops the word.
 
 **🌐 More translations** is for a word with several meanings: it translates each
@@ -31,7 +32,7 @@ current line, as in `lagra: lag`; tap it to copy, paste it, correct it and send
 it as the reply. Your line replaces everything: without a translation, DeepL
 translates the word again, and without a comment the card gets none. A new word
 is fetched from the start. For the same word the audio, meanings and selected
-picture stay, and new pictures are shown if the translation changed what to
+pictures stay, and new pictures are shown if the translation changed what to
 search for. If Wiktionary says the word is only a form of another, as `llevando` is, a **→ llevar** button changes
 it in one tap.
 
@@ -125,10 +126,10 @@ key.
 ## Your own GIFs and pictures
 
 While a word waits for a picture, send a GIF, photo or video to its topic, for
-example from Telegram's GIF search. It is selected as the picture (**✓ 📎 My
-own**), and **✅ Add** adds the note. It goes to the word currently shown in
+example from Telegram's GIF search. It joins the selected pictures; tap its
+**✓ Yours** button to take it out again. It goes to the word currently shown in
 that topic; to be sure, reply to the word, or tap its **📎 My own** button
-first. Sending another one replaces it.
+first. From an album, only the first item is used.
 
 GIFs and videos become a small animated picture without sound: the first 6
 seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.

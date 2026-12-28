@@ -6,7 +6,7 @@ import pytest
 from telegram.error import BadRequest
 
 from anki_bot.anki import AnkiUnavailable
-from anki_bot.bot import on_add, on_cancel_choice, on_duplicate, on_more, on_select, process, retry_ready
+from anki_bot.bot import on_add, on_cancel_choice, on_duplicate, on_more, on_own, on_select, process, retry_ready
 from anki_bot.pipeline import Match
 from anki_bot.store import State
 from test_bot import (  # noqa: F401
@@ -51,7 +51,7 @@ async def test_no_picture_is_selected_by_default(real_pipeline):  # noqa: F811
     assert labels(kwargs["reply_markup"]) == [
         ["1", "2", "✓ No picture"], ["🔍 Search", "📎 My own"], ["🌐 More translations"], ["✏️ Edit"], ["✅ Add", "✖️ Cancel"],
     ]
-    assert job.state is State.AWAITING_CHOICE and job.picture_choice == {}
+    assert job.state is State.AWAITING_CHOICE and job.picture_choice == []
 
 
 async def test_a_tap_selects_and_add_adds(real_pipeline):  # noqa: F811
@@ -60,17 +60,24 @@ async def test_a_tap_selects_and_add_adds(real_pipeline):  # noqa: F811
     update, answers = tap(f"pick:{job.id}:0:2")
     await on_select(update, ctx(bot, p))
     job = p.store.get(job.id)
-    assert job.state is State.AWAITING_CHOICE and job.picture_choice["n"] == 2
+    assert job.state is State.AWAITING_CHOICE and [c["n"] for c in job.picture_choice] == [2]
     _, text, markup = answers[-1]
     assert "🖼 2" in text and labels(markup)[0] == ["1", "✓ 2", "No picture"]
 
-    # The same tap again changes nothing; No picture goes back.
-    update, answers = tap(f"pick:{job.id}:0:2")
+    # A second picture joins it, in the order ticked; the same tap again unticks it.
+    update, answers = tap(f"pick:{job.id}:0:1")
     await on_select(update, ctx(bot, p))
-    assert answers == [None]
+    assert "🖼 2, 1" in answers[-1][1] and labels(answers[-1][2])[0] == ["✓ 1", "✓ 2", "No picture"]
+    update, answers = tap(f"pick:{job.id}:0:1")
+    await on_select(update, ctx(bot, p))
+    assert "🖼 2\n" in answers[-1][1] + "\n" and labels(answers[-1][2])[0] == ["1", "✓ 2", "No picture"]
+    # No picture unticks them all, and changes nothing the second time.
     update, answers = tap(f"skip:{job.id}")
     await on_select(update, ctx(bot, p))
-    assert "🖼 No picture" in answers[-1][1] and p.store.get(job.id).picture_choice == {}
+    assert "🖼 No picture" in answers[-1][1] and p.store.get(job.id).picture_choice == []
+    update, answers = tap(f"skip:{job.id}")
+    await on_select(update, ctx(bot, p))
+    assert answers == [None]
 
     await on_select(tap(f"pick:{job.id}:0:1")[0], ctx(bot, p))
     added = []
@@ -96,7 +103,8 @@ async def test_selection_from_an_earlier_batch_is_kept(real_pipeline, picture_se
     _, args, kwargs = bot.calls[-2]  # the new choice message, then the old one deleted
     assert "🖼 2 (earlier batch)" in args[1]
     assert labels(kwargs["reply_markup"])[0] == ["1", "2", "No picture"]  # no ✓ among them
-    chosen = p.store.get(job.id).picture_choice["file"]
+    assert labels(kwargs["reply_markup"])[1] == ["✓ 2 (earlier)"]
+    chosen = p.store.get(job.id).picture_choice[0]["file"]
 
     async def try_add(job_id):
         return p.store.update(job_id, state=State.ADDED)
@@ -107,12 +115,54 @@ async def test_selection_from_an_earlier_batch_is_kept(real_pipeline, picture_se
     assert job.chosen_image == chosen
 
 
+async def test_pictures_from_several_batches(real_pipeline, picture_search):  # noqa: F811
+    from test_bot import waiting_job
+
+    p, bot = real_pipeline, FakeBot()
+    job = waiting_job(p)
+    await on_select(tap(f"pick:{job.id}:0:2")[0], ctx(bot, p))
+    await on_more(tap(f"more:{job.id}")[0], ctx(bot, p))
+    update, answers = tap(f"pick:{job.id}:1:2")  # the same number, another picture
+    await on_select(update, ctx(bot, p))
+    _, text, markup = answers[-1]
+    assert "🖼 2 (earlier batch), 2" in text and labels(markup)[:2] == [["1", "✓ 2", "No picture"], ["✓ 2 (earlier)"]]
+
+    unpick = markup.inline_keyboard[1][0].callback_data
+    earlier, new = (p.media_dir(job.id) / c["file"] for c in p.store.get(job.id).picture_choice)
+    for _ in range(2):  # a second tap changes nothing
+        update, answers = tap(unpick)
+        await on_select(update, ctx(bot, p))
+        assert labels(answers[-1][2])[:2] == [["1", "✓ 2", "No picture"], ["🔄 More", "🔍 Search", "📎 My own"]]
+    assert new.exists() and not earlier.exists()
+
+
+async def test_at_most_four_pictures(real_pipeline):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    job = await shown_job(p, bot)
+    full = [{"own": True, "file": f"pic_gato_1_{n}.webp"} for n in range(4)]
+    p.store.update(job.id, picture_choice=full)
+    for button in (f"pick:{job.id}:0:1", f"own:{job.id}"):
+        update, answers = tap(button)
+        await (on_own if button.startswith("own") else on_select)(update, ctx(bot, p))
+        assert answers == ["A card holds up to 4 pictures. Untick one first."]
+    assert p.store.get(job.id).picture_choice == full and p.store.open_prompts(job.id) == []
+
+
+async def test_a_selection_from_before_several_pictures(real_pipeline):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    job = await shown_job(p, bot)
+    p.store.update(job.id, picture_choice={"batch": 0, "n": 2, "file": "a.jpg"})
+    assert p.store.get(job.id).picture_choice == [{"batch": 0, "n": 2, "file": "a.jpg"}]
+    p.store.update(job.id, picture_choice={})
+    assert p.store.get(job.id).picture_choice == []
+
+
 async def test_a_tap_on_a_picker_from_before_batches_selects(real_pipeline):  # noqa: F811
     p, bot = real_pipeline, FakeBot()
     job = await shown_job(p, bot)
     update, answers = tap(f"pick:{job.id}:1")  # pick:<job>:<n>, as sent before milestone 11
     await on_select(update, ctx(bot, p))
-    assert p.store.get(job.id).picture_choice["n"] == 1
+    assert [c["n"] for c in p.store.get(job.id).picture_choice] == [1]
     assert labels(answers[-1][2])[-1] == ["✅ Add", "✖️ Cancel"]  # the old message gets Add
 
 

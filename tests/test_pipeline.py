@@ -256,7 +256,7 @@ def test_note_fields_escape_html_and_list_sounds(settings, tmp_path):
     store = JobStore(tmp_path / "x.db")
     job = store.create(1, 2, "el <gato>", parse_entry("el <gato>", "es"), DECK)
     job = store.update(job.id, translation="cat & dog", audio_files=["a.mp3", "b.mp3"])
-    assert note_fields(job, "pic_gato_1.jpg") == {
+    assert note_fields(job, ["pic_gato_1.jpg"]) == {
         "Word": "el &lt;gato&gt;",
         "Translation": "cat &amp; dog",
         "Pronunciation": "[sound:a.mp3] [sound:b.mp3]",
@@ -796,15 +796,15 @@ async def test_unusable_picture_is_not_selected(make_pipeline):
     problem = await p.select_picture(p.store.get(job.id), 2)
     assert problem == "Picture 2 can't be used. Pick another one."
     job = p.store.get(job.id)
-    assert job.state is State.AWAITING_CHOICE and job.picture_choice["n"] == 1
+    assert job.state is State.AWAITING_CHOICE and [c["n"] for c in job.picture_choice] == [1]
 
 
-async def test_selection_survives_a_new_batch_and_replaces_its_file(make_pipeline):
+async def test_selection_survives_a_new_batch(make_pipeline):
     p = make_pipeline()
     job = await enriched(p, "gato = cat")
     p.store.update(job.id, state=State.AWAITING_CHOICE)
     assert await p.select_picture(p.store.get(job.id), 1, 0) is None
-    first = p.store.get(job.id).picture_choice["file"]
+    first = p.store.get(job.id).picture_choice[0]["file"]
     # A new batch arrives: its candidates replace batch 0's files.
     p.store.update(job.id, image_batch=1)
     for f in p.media_dir(job.id).glob("cand_0_*"):
@@ -816,18 +816,48 @@ async def test_selection_survives_a_new_batch_and_replaces_its_file(make_pipelin
     assert (p.media_dir(job.id) / first).exists()
 
 
-async def test_selecting_again_deletes_the_earlier_file(make_pipeline):
+async def test_no_picture_deletes_the_selected_file(make_pipeline):
     p = make_pipeline()
     job = await enriched(p, "gato = cat")
     p.store.update(job.id, state=State.AWAITING_CHOICE)
     await p.select_picture(p.store.get(job.id), 1)
-    first = p.store.get(job.id).picture_choice["file"]
+    first = p.store.get(job.id).picture_choice[0]["file"]
     assert await p.select_picture(p.store.get(job.id), None) is None
-    assert p.store.get(job.id).picture_choice == {}
+    assert p.store.get(job.id).picture_choice == []
     assert not (p.media_dir(job.id) / first).exists()
     assert p.approve(p.store.get(job.id))
     assert p.store.get(job.id).chosen_image is None
     assert not p.approve(p.store.get(job.id))  # a second Add
+
+
+@respx.mock
+async def test_several_pictures_reach_the_note_in_the_order_ticked(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p, "gato = cat")
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    for number in (2, 1):
+        assert await p.select_picture(p.store.get(job.id), number) is None
+    job = p.store.get(job.id)
+    assert [c["n"] for c in job.picture_choice] == [2, 1]
+    second, first = files = [c["file"] for c in job.picture_choice]
+    assert p.approve(job)
+    calls = anki_mock(existing={})
+    await p.try_add(job.id)
+    note = next(c["params"]["note"] for c in calls if c["action"] == "addNote")
+    assert note["fields"]["Picture"] == f'<img src="{second}"> <img src="{first}">'
+    assert set(files) <= {c["params"]["filename"] for c in calls if c["action"] == "storeMediaFile"}
+
+
+async def test_unticking_deletes_only_that_file(make_pipeline):
+    p = make_pipeline()
+    job = await enriched(p, "gato = cat")
+    p.store.update(job.id, state=State.AWAITING_CHOICE)
+    for number in (1, 2):
+        await p.select_picture(p.store.get(job.id), number)
+    first, second = (p.media_dir(job.id) / c["file"] for c in p.store.get(job.id).picture_choice)
+    assert await p.select_picture(p.store.get(job.id), 1) is None
+    assert [c["n"] for c in p.store.get(job.id).picture_choice] == [2]
+    assert second.exists() and not first.exists()
 
 
 # --- m15: the deck's fields decide what is fetched and filled ---
@@ -946,7 +976,7 @@ def test_fields_with_several_roles_or_none(tmp_path):
     deck = DeckConfig("D", "N", "en", {"Front": ["word"], "Back": ["audio", "picture"], "Extra": []})
     job = store.create(1, 2, "cat", parse_entry("cat", "en"), Deck(1, deck, None))
     job = store.update(job.id, audio_files=["a.mp3"])
-    assert note_fields(job, "p.jpg") == {"Front": "cat", "Back": '[sound:a.mp3] <img src="p.jpg">'}
+    assert note_fields(job, ["p.jpg"]) == {"Front": "cat", "Back": '[sound:a.mp3] <img src="p.jpg">'}
     assert note_fields(job, None)["Back"] == "[sound:a.mp3]"
     store.close()
 

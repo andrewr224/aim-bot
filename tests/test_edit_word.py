@@ -63,7 +63,7 @@ async def test_the_new_word_replaces_everything_and_keeps_its_place(real_pipelin
     p._save(first.id, "cand_1", b"jpeg")
     p.store.add_messages(first.id, [70, 71])
     p.store.update(
-        first.id, allow_duplicate=True, picture_choice={"batch": 0, "n": 1, "file": "x.jpg"}, image_batch=2,
+        first.id, allow_duplicate=True, picture_choice=[{"batch": 0, "n": 1, "file": "x.jpg"}], image_batch=2,
         image_candidates=[{"file": "cand_1", "source": "Pexels", "url": "u"}], image_query="old", seen_urls=["u"],
         audio=[{"album_ids": [72]}], meanings={"word": "lagra"}, base_form="x", quote_position=0,
     )
@@ -75,7 +75,7 @@ async def test_the_new_word_replaces_everything_and_keeps_its_place(real_pipelin
     job = p.store.get(first.id)
     assert (job.word, job.entry.word, job.entry.comment) == ("largo", "largo", None)
     assert (job.state, job.allow_duplicate, job.quote_position) == (State.RECEIVED, False, None)
-    assert (job.picture_choice, job.audio, job.meanings, job.base_form) == ({}, [], {}, None)
+    assert (job.picture_choice, job.audio, job.meanings, job.base_form) == ([], [], {}, None)
     assert (job.image_candidates, job.image_query, job.image_batch, job.seen_urls) == ([], None, 0, [])
     assert not p.media_dir(job.id).exists()
     assert ("delete_message", 500) in bot.sent
@@ -148,7 +148,7 @@ AUDIO = [{"word": "gato", "options": [], "batches": [], "files": {}, "ticked": N
 
 def same_word_job(p, **fields):
     p._save(1, "own.webp", b"own")
-    fields = {"audio": AUDIO, "picture_choice": {"own": True, "file": "own.webp"}, "meanings": {}, **fields}
+    fields = {"audio": AUDIO, "picture_choice": [{"own": True, "file": "own.webp"}], "meanings": {}, **fields}
     return p.store.update(waiting_job(p).id, translations={"options": [], "ticked": [0]}, **fields)
 
 

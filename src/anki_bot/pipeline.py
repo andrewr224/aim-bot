@@ -37,6 +37,8 @@ log = logging.getLogger(__name__)
 
 MAX_DUPLICATES_SHOWN = 5
 ALREADY_HANDLED = "This one is already handled."
+MAX_PICTURES = 4  # on one card
+TOO_MANY_PICTURES = f"A card holds up to {MAX_PICTURES} pictures. Untick one first."
 MEANINGS_ASKED = 24  # meanings sent to DeepL by More translations, one request each
 DEEPL_AT_ONCE = 4
 MAX_TRANSLATIONS = 10  # to choose from, with the one from before
@@ -98,6 +100,11 @@ def media_name(prefix: str, word: str, job_id: int, ext: str) -> str:
     """pic_gato_4_3f9a1c2e.jpg: the random part keeps names unique across databases,
     so a new note never replaces another note's file in Anki's media folder."""
     return f"{prefix}_{slugify(word)}_{job_id}_{secrets.token_hex(4)}.{ext}"
+
+
+def picture_token(choice: dict) -> str:
+    """The random part of a selected picture's file name, short enough for a button."""
+    return choice["file"].rsplit(".", 1)[0].rsplit("_", 1)[-1]
 
 
 def job_tag(job: Job) -> str:
@@ -549,10 +556,10 @@ class Pipeline:
         for c in candidates:
             (folder / c["file"]).unlink(missing_ok=True)
 
-    # --- AWAITING_CHOICE: selecting a picture (PLAN.md §18.2) ---
+    # --- AWAITING_CHOICE: selecting pictures (PLAN.md §18.2, §27) ---
 
     async def select_picture(self, job: Job, number: int | None, batch: int | None = None) -> str | None:
-        """Select picture ``number`` (1-based) of ``batch``, or None for No picture.
+        """Tick or untick picture ``number`` (1-based) of ``batch``; None unticks them all.
 
         The picture is compressed now, so the selection survives the next batch, whose
         arrival deletes the candidates. Returns None when done, else why not, to show.
@@ -560,12 +567,17 @@ class Pipeline:
         if job.state is not State.AWAITING_CHOICE:
             return ALREADY_HANDLED
         if number is None:
-            return None if self._set_choice(job.id, {}) else ALREADY_HANDLED
+            return None if self._set_choice(job.id, []) else ALREADY_HANDLED
         if batch is not None and batch != job.image_batch:
             return "These pictures were replaced; pick one of the newest."
         if not 1 <= number <= len(job.image_candidates):
             return ALREADY_HANDLED
         candidate = job.image_candidates[number - 1]
+        others = [c for c in job.picture_choice if (c.get("batch"), c.get("n")) != (job.image_batch, number)]
+        if len(others) < len(job.picture_choice):
+            return None if self._set_choice(job.id, others) else ALREADY_HANDLED
+        if len(others) >= MAX_PICTURES:
+            return TOO_MANY_PICTURES
         try:
             data = (self.media_dir(job.id) / candidate["file"]).read_bytes()
             picture = await asyncio.to_thread(
@@ -576,7 +588,7 @@ class Pipeline:
             return f"Picture {number} can't be used. Pick another one."
         name = media_name("pic", job.entry.terms[0].lookup, job.id, "jpg")
         self._save(job.id, name, picture)
-        if not self._set_choice(job.id, {"batch": job.image_batch, "n": number, "file": name}):
+        if not self._set_choice(job.id, [*others, {"batch": job.image_batch, "n": number, "file": name}]):
             (self.media_dir(job.id) / name).unlink(missing_ok=True)
             return ALREADY_HANDLED
         log.info(
@@ -586,7 +598,8 @@ class Pipeline:
         return None
 
     async def select_own(self, job: Job, data: bytes) -> bool:
-        """Select a file the user sent as the picture (PLAN.md §15.1, §18.2).
+        """Add a file the user sent to the selected pictures (PLAN.md §15.1, §27). The
+        caller checks that there is room for it.
 
         Raises MediaError if the file cannot be used: the selection stays as it was.
         Returns False if the job left AWAITING_CHOICE meanwhile (a /cancel).
@@ -600,18 +613,25 @@ class Pipeline:
         name = media_name("pic", job.entry.terms[0].lookup, job.id, ext)
         self._save(job.id, name, picture)
         log.info("job %s: the user's own picture, %d → %d bytes (%s)", job.id, len(data), len(picture), ext)
-        return self._set_choice(job.id, {"own": True, "file": name})
+        return self._set_choice(job.id, [*current.picture_choice, {"own": True, "file": name}])
 
-    def _set_choice(self, job_id: int, choice: dict) -> bool:
-        """Save the selection while the job waits for Add; the earlier file is deleted."""
+    def drop_picture(self, job: Job, token: str) -> bool:
+        """Untick a picture that has no button of its own: the user's, or one from an
+        earlier batch. False if it is not selected any more."""
+        rest = [c for c in job.picture_choice if picture_token(c) != token]
+        return len(rest) < len(job.picture_choice) and self._set_choice(job.id, rest)
+
+    def _set_choice(self, job_id: int, choice: list[dict]) -> bool:
+        """Save the selection while the job waits for Add; files no longer in it are deleted."""
         before = self.store.get(job_id)
         if before is None or not self.store.transition(
             job_id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, picture_choice=choice
         ):
             return False
-        old = before.picture_choice.get("file")
-        if old and old != choice.get("file"):
-            (self.media_dir(job_id) / old).unlink(missing_ok=True)
+        kept = {c["file"] for c in choice}
+        for old in before.picture_choice:
+            if old["file"] not in kept:
+                (self.media_dir(job_id) / old["file"]).unlink(missing_ok=True)
         return True
 
     # --- more translations (PLAN.md §24) ---
@@ -705,7 +725,7 @@ class Pipeline:
             translation=None, translation_source=None, translations={}, allow_duplicate=False,
             audio=[], audio_files=[], meanings={}, base_form=None, warnings=[],
             image_candidates=[], image_query=None, image_paging={}, seen_urls=[], image_batch=0,
-            picture_choice={}, chosen_image=None,
+            picture_choice=[], chosen_image=None,
         ):
             return None
         self.remove_media(job.id)
@@ -749,14 +769,14 @@ class Pipeline:
     # --- AWAITING_CHOICE → READY ---
 
     def approve(self, job: Job) -> bool:
-        """✅ Add: the selected picture (if any) and the ticked audio go into the note.
+        """✅ Add: the selected pictures (if any) and the ticked audio go into the note.
 
         Returns False if the job had already left AWAITING_CHOICE (a second tap).
         """
         current = self.store.get(job.id)
         if current is None:
             return False
-        chosen = current.picture_choice.get("file")
+        chosen = " ".join(c["file"] for c in current.picture_choice) or None
         return self.store.transition(job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen)
 
     async def choose(self, job: Job, number: int | None, batch: int | None = None) -> bool:
@@ -931,14 +951,14 @@ class Pipeline:
             await anki.store_media_file(name, (folder / name).read_bytes())
             for name in job.audio_files
         ]
-        picture_file = None
-        if job.chosen_image:
-            data = (folder / job.chosen_image).read_bytes()
-            picture_file = await anki.store_media_file(job.chosen_image, data)
+        picture_files = [
+            await anki.store_media_file(name, (folder / name).read_bytes())
+            for name in (job.chosen_image or "").split()
+        ]
         return await anki.add_note(
             job.deck.deck,
             job.deck.note_type,
-            note_fields(job, picture_file, sound_files),
+            note_fields(job, picture_files, sound_files),
             allow_duplicate=job.allow_duplicate,
             tags=["telegram-bot", tag],
         )
@@ -1035,12 +1055,12 @@ def picture_warnings(problems: list[str]) -> list[str]:
     return [f"Pictures: {p}" for p in problems]
 
 
-def note_fields(job: Job, picture_file: str | None, sound_files: list[str] | None = None) -> dict[str, str]:
+def note_fields(job: Job, picture_files: list[str] | None, sound_files: list[str] | None = None) -> dict[str, str]:
     """The note's fields by the deck's roles; a field without a role is never written.
 
-    Anki fields are HTML, so the text is escaped. ``picture_file`` and ``sound_files``
+    Anki fields are HTML, so the text is escaped. ``picture_files`` and ``sound_files``
     are the names Anki stored the media under. One [sound:] per term; Anki plays them
-    one after another. Definitions and synonyms start on their own line in a field
+    one after another. Pictures sit side by side if they fit, else below each other. Definitions and synonyms start on their own line in a field
     they share.
     """
     sounds = job.audio_files if sound_files is None else sound_files
@@ -1048,7 +1068,7 @@ def note_fields(job: Job, picture_file: str | None, sound_files: list[str] | Non
         "word": html.escape(job.word, quote=False),
         "translation": html.escape(job.translation or "", quote=False),
         "audio": " ".join(f"[sound:{f}]" for f in sounds),
-        "picture": f'<img src="{html.escape(picture_file)}">' if picture_file else "",
+        "picture": " ".join(f'<img src="{html.escape(f)}">' for f in picture_files or []),
         "comment": html.escape(job.entry.comment or "", quote=False),
         "definition": html_lines(dictionary.definition_lines(job.meanings)),
         "synonyms": html_lines(dictionary.synonym_lines(job.meanings)),

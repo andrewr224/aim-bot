@@ -532,7 +532,7 @@ async def test_tap_on_older_batch_is_refused(real_pipeline, picture_search):
     await on_select(update, SimpleNamespace(bot=FakeBot(), bot_data={"pipeline": p}))
     assert answers[0] == "These pictures were replaced; pick one of the newest."
     job = p.store.get(job.id)
-    assert job.state is State.AWAITING_CHOICE and job.picture_choice == {}
+    assert job.state is State.AWAITING_CHOICE and job.picture_choice == []
 
 
 async def test_last_batch_hides_more_and_then_says_no_more(real_pipeline, picture_search):

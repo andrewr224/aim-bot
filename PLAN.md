@@ -1070,7 +1070,6 @@ So the context should be a definition rather than a part of speech, and the answ
 
 ## 25. Ideas for later versions
 
-- **Several pictures for a word with several translations:** when a card holds more than one translation, it should be able to hold a picture for each. Wanted, details not discussed yet. Today a job selects one picture (`picture_choice`). Belongs with §24.
 - **Updating cards already in Anki:** for example adding missing audio or pictures, or replacing a picture. Wanted, details not discussed yet.
 - **Definitions for Spanish and Portuguese:** Wiktionary through the same service explains these words in English, which mostly repeats the translation. For definitions in the language itself, rae-api.com (unofficial; 100 requests a day, 5,000 with a free key) works for Spanish words, but it had neither phrase tried. Dicionário Aberto works for Portuguese but is dated (no `geladeira`). An AI model could pick the meaning and simplify the wording, for a small cost.
 
@@ -1088,3 +1087,17 @@ Discussed 2026-12-28. **✏️ Edit** (was ✏️ Edit word, §23) replaces the 
     - Tests: the line for every combination, each kind of reply, what is kept for the same word, a DeepL failure, `/cancel` during the translation.
 
     Telegram test: `el gato` → tap the line, paste, `el gato: kitty`; then `el gato`; `lagra` → `largo`; a comment added and removed.
+
+## 27. Several pictures (milestone 28)
+
+Discussed 2026-12-28, for a word with several translations (§24). The pictures are not tied to a translation.
+
+28. **Several pictures** (done 2026-12-28).
+    - `[1]`–`[4]` tick and untick, up to 4 pictures per card. The `🖼` line lists them in the order ticked, which is the card's order.
+    - The ticks stay when **More** or **Search** brings new pictures. A selected picture that is no longer shown gets its own button to untick it: `✓ 2 (earlier)`.
+    - **📎 My own** adds a file rather than replacing the last one, with a `✓ Yours` button for each. An album still counts as its first item only.
+    - **No picture** unticks them all.
+    - `picture_choice` is now a list; a single one from before is read as a list of one. `chosen_image` holds the file names separated by spaces.
+    - In the note, one `<img>` after another: side by side if they fit, else below each other.
+
+    Telegram test: `banco`, tick a picture, **🔍 Search** `bench`, tick another, untick and tick again, add one of your own, then **Add**. Check the card on the computer and in AnkiDroid.

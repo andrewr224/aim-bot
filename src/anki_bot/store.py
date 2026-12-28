@@ -171,7 +171,9 @@ class Job:
     terms: list[list[str]]  # [[original, lookup], …]
     audio_files: list[str]
     image_candidates: list[dict[str, str]]  # [{"file", "source", "url"}, …]
-    chosen_image: str | None  # file name in the job's media folder; None = no picture
+    # File names in the job's media folder, separated by spaces (which they never contain),
+    # in the card's order; None = no picture.
+    chosen_image: str | None
     image_query: str | None  # what the current pictures were searched for
     image_paging: dict[str, dict]  # where each picture provider stopped, see images.py
     seen_urls: list[str]  # every picture URL shown for this job
@@ -186,9 +188,9 @@ class Job:
     thread_id: int | None  # the topic the job runs in; None = the general chat
     allow_duplicate: bool
     warnings: list[str]  # shown in the choice message, e.g. a failed image provider
-    # The selected picture (PLAN.md §18.2): {} = no picture, {"batch", "n", "file"} for
-    # a candidate, {"own": True, "file"} for the user's own. The file is ready to add.
-    picture_choice: dict[str, Any]
+    # The selected pictures in the order they were ticked (PLAN.md §27): {"batch", "n", "file"}
+    # for a candidate, {"own": True, "file"} for the user's own. The files are ready to add.
+    picture_choice: list[dict[str, Any]]
     message_ids: list[int]  # every message the bot sent for the job, deleted once it is done
     # "⏳ … waiting for Anki", edited once the note is added; in AWAITING_DECK, the question.
     status_message_id: int | None
@@ -220,6 +222,9 @@ class Job:
         values: dict[str, Any] = dict(row)
         for name in JSON_FIELDS:
             values[name] = json.loads(values.pop(f"{name}_json"))
+        choice = values["picture_choice"]
+        if isinstance(choice, dict):  # one picture, from before milestone 28; {} = none
+            values["picture_choice"] = [choice] if choice else []
         deck_json = values.pop("deck_json")
         values["deck"] = DeckConfig.from_json(deck_json) if deck_json else None
         values["allow_duplicate"] = bool(values["allow_duplicate"])
