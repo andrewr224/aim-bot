@@ -444,7 +444,7 @@ Every speaker starts at 0. Scores are capped at **±36**, so leaving tier ±2 ta
 
 ## 15. Your own pictures and GIFs (milestones 13–14)
 
-Moving pictures suit verbs better than photos. Milestone 13 lets the user give the bot their own GIF, photo or video; milestone 14 adds a GIF search. Both come before the multi-deck work.
+Moving pictures suit verbs better than photos. Milestone 13 lets the user give the bot their own GIF, photo or video. A GIF search (milestone 14) was planned and dropped (§15.3).
 
 ### 15.1 Use my own (milestone 13)
 
@@ -475,42 +475,14 @@ Telegram delivers GIFs as silent MP4 files, which Anki does not play reliably in
 - File name: `pic_<slug>_<jobid>_<random>.webp`.
 - Telegram bots can only download files up to 20 MB. Check `file_size` before downloading.
 
-### 15.3 GIF search with KLIPY (milestone 14, parked)
+### 15.3 GIF search (milestone 14, dropped)
 
-Parked on 2026-12-18: sending your own GIF covers verbs for now.
-
-The Tenor API closed on 2026-06-30, and KLIPY is one of its replacements. `KLIPY_API_KEY` is optional: without it there is no GIF search and the picker stays as it is.
-
-- **🎞 GIFs** / **🖼 Photos** (`kind:<job>:<gif|photo>`): a picker button that switches between the two. It searches the same words in the other kind and sends a new batch, as in §13.2. More pictures and Search for… stay in the current kind.
-- **Verbs start with GIFs**, everything else with photos. A word counts as a verb if its translation starts with "to ", or if it was sent without an article and its first word is an infinitive (`-ar`, `-er`, `-ir`, or those with `-se`). A wrong guess such as `mujer` costs one tap on 🖼 Photos.
-- The leading "to " is removed from the query: "to run" → `run`.
-- If a verb has no GIFs, or KLIPY fails, show photos instead and say so.
-- Candidates are downloaded as small MP4s and sent as a **video** album captioned 1–4, because Telegram albums do not accept GIFs. The chosen one goes through the conversion in §15.2. **VERIFY** that short silent MP4s stay in one album.
-- New column: `image_kind` (`photo` or `gif`).
-
-**The API** (docs.klipy.com, read 2026-12-18):
-- Search parameters: `q`, `page` (from 1), `per_page` (8–50), `customer_id`, `locale`, `content_filter` (`off`, `low`, `medium`, `high`), `format_filter` (`gif`, `webp`, `jpg`, `mp4`, `webm`). Sizes are `hd`, `md`, `sm` and `xs`.
-- Use `per_page=8`, `content_filter=high` and `format_filter=mp4`. Pages hold 8 and a batch shows 4, so the paging in `images.py` needs a page size per provider.
-- `customer_id`, if it is required, is a fixed word such as `anki-bot`, never the Telegram user id.
-- The key is part of the URL path, so keep request URLs and raw `httpx` errors out of the log and out of messages.
-- **Attribution:** KLIPY requires "Search KLIPY" as the placeholder of the search field. Use it as the `input_field_placeholder` of Search for… in GIF mode, and show "KLIPY" in the captions.
-- Results can contain ads (items with HTML `content`). Skip anything without an MP4.
-- **VERIFY** with a real key:
-  - the exact URL (third-party guides give `https://api.klipy.com/api/v1/<key>/gifs/search`), the reply's fields, and how it reports the last page;
-  - the error replies;
-  - the test key's limit: the docs say 100 requests per hour, but a search result for klipy.com said 100 per minute. Production access is requested in the Partner Panel.
-- **Check the terms** before building: the docs pages read so far say nothing about saving files, and the bot keeps the chosen GIF in Anki.
-
-**Fallback: GIPHY.** If KLIPY's results, limits or terms are not good enough, try GIPHY before giving up on GIF search. It would replace KLIPY, not run beside it; the picker, the verb rule and the conversion stay the same.
-- A new key is a free beta key, limited to 100 calls per hour, which should be enough for one user. A production key is paid, with custom pricing (GIPHY support pages, 2026-12-18).
-- Expect the same kind of content as KLIPY (many reactions and memes), so run the same 10 verbs through it first.
-- **VERIFY** in GIPHY's API terms: whether a chosen GIF may be saved in Anki, and what attribution is required (third-party guides mention a "Powered by GIPHY" mark).
-- If neither works, "Use my own" (§15.1) still covers verbs.
+Dropped on 2026-12-28: sending your own GIF (§15.1) covers verbs well enough. The research on KLIPY and GIPHY is in the git history of this file.
 
 ### 15.4 Milestones
 
 13. **Use my own** (done 2026-12-18; GIFs and photos checked in Telegram, real videos only in automated tests), §15.1–15.2: the WebP check in Anki, then the conversion, the button, the matching of files to words, and `ffmpeg` in the `Containerfile`. Update the README.
-14. **KLIPY**, §15.3: first search about 10 real verbs with a test key and show the user the results. If they are mostly jokes, try the same verbs with GIPHY (§15.3), then decide together. Then the provider, the 🎞/🖼 switch and the verb rule. Update the README and `.env.example`.
+14. **GIF search**: dropped, §15.3.
 
 ### 15.5 Tests
 
@@ -518,15 +490,12 @@ The Tenor API closed on 2026-06-30, and KLIPY is one of its replacements. `KLIPY
   - each way of matching a file to a word, including after a restart;
   - an unusable or oversized file leaves the word waiting;
   - an album uses only its first item;
-  - a real short MP4 and a GIF become an animated WebP within the limits;
-  - the verb rule: `correr`, `echar de menos`, `lavarse`, `el lugar`, `mujer`, `gato`;
-  - KLIPY paging, skipped ads, the fallback to photos, and the key staying out of logs.
+  - a real short MP4 and a GIF become an animated WebP within the limits.
 - Telegram test, milestone 13: a GIF from Telegram's search, a photo from the gallery, a short video with sound, and two words waiting at once.
-- Telegram test, milestone 14: `correr` (GIFs first), switch to photos and back, More, Search for…, then pick. Check that the card moves in Anki.
 
 ## 16. Version 2: several decks (milestones 15–16, 21, 23)
 
-Milestones 1–13, 15 and 16 are done; milestone 14 (§15.3) is parked. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
+Milestones 1–13, 15 and 16 are done; milestone 14 (§15.3) was dropped. Version 2 lets the bot fill several decks in different languages (to start with: `Spanish`, `Portuguese`, `British English`). Which decks, which note type and language each one uses, and what goes in each field are chosen by the user in Telegram with `/setup`, not in `.env`. Each managed deck gets its own topic in the bot chat, and words sent there go to that deck (§16.3).
 
 ### 16.1 What the user's Anki looks like today (checked 2026-12-17)
 
@@ -641,7 +610,6 @@ Changing the note type in **Edit** starts the fields again.
   - `es`: el la los las un una unos unas lo
   - `pt`: o a os as um uma uns umas
   - `en`: the a an, plus `to` before a verb ("to miss" → "miss")
-- **Verb rule** for GIFs (§15.3): `pt` infinitives end in `-ar`, `-er`, `-ir` or `-or`; in `en`, the word was sent with `to`.
 - **Forvo:** the language code in the URL comes from the deck's language.
 - **DeepL:** the source is the deck's language and the target is `translate_to`. Note that DeepL's target codes differ: `EN-US`/`EN-GB`, `PT-BR`/`PT-PT`. **VERIFY** the current list.
 - **Duplicate check:** whole words only, in all note types of the deck. On 2026-12-18 the substring search for `cat` in British English matched 41 notes, and the whole-word search matched 1.
@@ -1070,7 +1038,6 @@ So the context should be a definition rather than a part of speech, and the answ
 
 ## 25. Ideas for later versions
 
-- **Finding incomplete cards:** a command that queues the words of cards without audio or pictures, to update them one by one (§28).
 - **Definitions for Spanish and Portuguese:** Wiktionary through the same service explains these words in English, which mostly repeats the translation. For definitions in the language itself, rae-api.com (unofficial; 100 requests a day, 5,000 with a free key) works for Spanish words, but it had neither phrase tried. Dicionário Aberto works for Portuguese but is dated (no `geladeira`). An AI model could pick the meaning and simplify the wording, for a small cost.
 
 ## 26. Editing the whole line (milestone 27)
