@@ -44,7 +44,20 @@ from . import dictionary, media, net
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import DeckConfig
-from .parser import HELP_TEXT, MAX_WORDS, NOT_A_WORD, Entry, Line, ParsedMessage, ParseError, parse_entry, parse_message, utf16_length
+from .parser import (
+    HELP_TEXT,
+    MAX_WORDS,
+    NOT_A_WORD,
+    Entry,
+    Line,
+    ParsedMessage,
+    ParseError,
+    edit_line,
+    entry_text,
+    parse_entry,
+    parse_message,
+    utf16_length,
+)
 from .pipeline import ALREADY_HANDLED, DuplicateFound, Match, Pipeline, describe, format_summary, format_waiting
 from .views import (
     audio_caption,
@@ -865,13 +878,14 @@ async def drop_prompts(bot: Bot, store: JobStore, job: Job) -> None:
 
 
 async def ask_for_text(
-    bot: Bot, store: JobStore, job: Job, prompt: str, placeholder: str
+    bot: Bot, store: JobStore, job: Job, prompt: str, placeholder: str, parse_mode: str | None = None
 ) -> Message | None:
     """A ForceReply prompt under the choice message, in place of the job's earlier one."""
     try:
         message = await bot.send_message(
             job.chat_id,
             prompt,
+            parse_mode=parse_mode,
             reply_markup=ForceReply(input_field_placeholder=placeholder),
             message_thread_id=job.thread_id,
             reply_parameters=ReplyParameters(
@@ -1364,11 +1378,14 @@ async def on_translation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await refresh_choice(query, pipeline, updated or job)
 
 
-# --- another word (PLAN.md §23): AWAITING_CHOICE → RECEIVED ---
+# --- another word (PLAN.md §23, §26): AWAITING_CHOICE → RECEIVED, or the same state for the same word ---
 
 EDIT_PROMPT_KIND = "edit_word"
-EDIT_PROMPT = "What should “{word}” be instead?"
-EDIT_PLACEHOLDER = "the word, or word = translation"
+# Tapping text in <code> copies it. A button cannot both copy and tell the bot about the tap.
+EDIT_PROMPT = "Reply with the corrected line; it replaces everything. Tap to copy:\n<code>{line}</code>"
+EDIT_PROMPT_LONG = "Reply with the corrected line; it replaces everything."
+EDIT_PLACEHOLDER = "word: translation: comment"
+MAX_EDIT_LINE = 3500  # characters; with the text around it, below Telegram's limit of 4096
 
 
 async def edit_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1387,14 +1404,14 @@ async def edit_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def on_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """✏️ Edit word: ask for the right word; the reply to the prompt is it."""
+    """✏️ Edit: ask for the right line; the reply to the prompt replaces the whole of it."""
     query, pipeline, job = await edit_tap(update, context)
     if job is None:
         return
     await best_effort(query.answer(), "answer the tap")
-    prompt = await ask_for_text(
-        context.bot, pipeline.store, job, EDIT_PROMPT.format(word=shorten(job.word, MAX_QUERY_LENGTH)), EDIT_PLACEHOLDER
-    )
+    line = edit_line(job.word, job.translation, job.entry.comment)
+    text = EDIT_PROMPT.format(line=html.escape(line)) if len(line) <= MAX_EDIT_LINE else EDIT_PROMPT_LONG
+    prompt = await ask_for_text(context.bot, pipeline.store, job, text, EDIT_PLACEHOLDER, parse_mode="HTML")
     if prompt is not None:
         pipeline.store.add_prompt(prompt.message_id, job.id, EDIT_PROMPT_KIND, 0)
 
@@ -1408,7 +1425,10 @@ async def on_base_form(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await already_handled(query)
         return
     await best_effort(query.answer(f"Fetching {shorten(job.base_form, MAX_QUERY_LENGTH)}…"), "answer the tap")
-    await change_word(context.bot, pipeline, job, job.base_form)
+    # Only the word changes: a translation or comment the user gave stays.
+    await change_word(
+        context.bot, pipeline, job, entry_text(job.base_form, job.entry.translation, job.entry.comment)
+    )
 
 
 async def on_edit_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Message) -> None:
@@ -1422,9 +1442,33 @@ async def on_edit_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Message
         await message.reply_text("Still fetching. Try again in a moment.")
         return
     try:
-        await change_word(bot, pipeline, job, message.text)
+        entry = parse_entry(message.text, job.deck.language)
     except ParseError as exc:
         await message.reply_text(str(exc))
+        return
+    if entry.word == job.word:
+        await change_details(bot, pipeline, job, entry)
+    else:
+        await change_word(bot, pipeline, job, message.text)
+
+
+async def change_details(bot: Bot, pipeline: Pipeline, job: Job, entry: Entry) -> None:
+    """The same word with another translation or comment: only the pictures are searched
+    again, and only if they depend on what changed."""
+    await drop_prompts(bot, pipeline.store, job)
+    pipeline.busy.add(job.id)
+    try:
+        updated, query = await pipeline.edit_details(job, entry)
+    except TranslationError as exc:
+        await say(bot, pipeline, job, f"⚠️ {job.word} was not changed: {exc}")
+        return
+    finally:
+        pipeline.busy.discard(job.id)
+    if updated is None:  # cancelled meanwhile
+        return
+    await replace_choice(bot, pipeline, updated)
+    if query:
+        await show_new_pictures(bot, pipeline, job.id, query)
 
 
 async def change_word(bot: Bot, pipeline: Pipeline, job: Job, text: str) -> None:

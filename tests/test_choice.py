@@ -49,7 +49,7 @@ async def test_no_picture_is_selected_by_default(real_pipeline):  # noqa: F811
     _, args, kwargs = bot.calls[-1]
     assert args[1] == "<b>gato</b> → cat <i>(you)</i>\n\n🖼 No picture"
     assert labels(kwargs["reply_markup"]) == [
-        ["1", "2", "✓ No picture"], ["🔍 Search", "📎 My own"], ["🌐 More translations"], ["✏️ Edit word"], ["✅ Add", "✖️ Cancel"],
+        ["1", "2", "✓ No picture"], ["🔍 Search", "📎 My own"], ["🌐 More translations"], ["✏️ Edit"], ["✅ Add", "✖️ Cancel"],
     ]
     assert job.state is State.AWAITING_CHOICE and job.picture_choice == {}
 
@@ -189,4 +189,4 @@ async def test_deck_without_pictures_has_no_picture_rows(real_pipeline):  # noqa
     await process(bot, p, job)
     _, args, kwargs = bot.calls[-1]
     assert "🖼" not in args[1]
-    assert labels(kwargs["reply_markup"]) == [["✏️ Edit word"], ["✅ Add", "✖️ Cancel"]]
+    assert labels(kwargs["reply_markup"]) == [["✏️ Edit"], ["✅ Add", "✖️ Cancel"]]

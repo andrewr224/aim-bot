@@ -26,10 +26,13 @@ came from. Tick as many as you want; the card gets them all, as in
 `звук, здоровий`. Check them, since DeepL sometimes misses the meaning. The
 pictures do not change; use **🔍 Search** for that.
 
-**✏️ Edit word** changes the word, for a typo like `lagra`: reply with the right
-one, and the bot fetches everything again. A translation or comment you gave
-stays, unless the reply gives another (`largo = long`). If Wiktionary says the
-word is only a form of another, as `llevando` is, a **→ llevar** button changes
+**✏️ Edit** changes the word, its translation or its comment. The bot shows the
+current line, as in `lagra: lag`; tap it to copy, paste it, correct it and send
+it as the reply. Your line replaces everything: without a translation, DeepL
+translates the word again, and without a comment the card gets none. A new word
+is fetched from the start. For the same word the audio, meanings and selected
+picture stay, and new pictures are shown if the translation changed what to
+search for. If Wiktionary says the word is only a form of another, as `llevando` is, a **→ llevar** button changes
 it in one tap.
 
 Once a word is added or cancelled, its recordings, pictures and buttons are

@@ -245,7 +245,7 @@ async def test_failed_lookup_does_not_fail_the_word(real_pipeline):  # noqa: F81
     assert job.state is State.ENRICHED
     text, markup = choice_message(job)
     assert "⚠️ No meanings: the dictionary did not answer in time" in text
-    assert labels(markup) == [["📖 Other word…"], ["✏️ Edit word"], ["✅ Add", "✖️ Cancel"]]
+    assert labels(markup) == [["📖 Other word…"], ["✏️ Edit"], ["✅ Add", "✖️ Cancel"]]
     assert note_fields(job, None)["Back"] == ""
 
 
@@ -273,7 +273,7 @@ async def test_ticking_meanings_until_the_note(real_pipeline, wiktionary):  # no
     assert "📖 <b>miss</b>\n✓ 1 · verb · To fail to hit, catch, grasp, etc.\n2 · verb · To avoid hitting." in args[1]
     assert "Synonyms: none" in args[1]
     assert labels(kwargs["reply_markup"]) == [
-        ["✓ 1", "2", "3", "4"], ["🔄 More meanings", "📖 Other word…"], ["✏️ Edit word"], ["✅ Add", "✖️ Cancel"],
+        ["✓ 1", "2", "3", "4"], ["🔄 More meanings", "📖 Other word…"], ["✏️ Edit"], ["✅ Add", "✖️ Cancel"],
     ]
 
     async def press(data):

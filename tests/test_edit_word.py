@@ -1,4 +1,4 @@
-"""Changing the current word (PLAN.md §23)."""
+"""Changing the current word (PLAN.md §23) or its whole line (§26)."""
 
 import asyncio
 from dataclasses import replace
@@ -11,12 +11,13 @@ import respx
 from anki_bot import dictionary, net
 from anki_bot import pipeline as pipeline_mod
 from anki_bot.bot import cmd_cancel, on_base_form, on_duplicate, on_edit, on_text, resume
-from anki_bot.parser import entry_text, parse_entry
+from anki_bot.parser import edit_line, entry_text, parse_entry
 from anki_bot.pipeline import Match, Pipeline
 from anki_bot.store import Deck, JobStore, State
 from anki_bot.views import choice_message
 from deck_helpers import DECK, ENGLISH
-from test_bot import FakeBot, anyio_backend, real_pipeline, reply_message, tap  # noqa: F401
+from anki_bot.translate import TranslationError
+from test_bot import FakeBot, anyio_backend, picture_search, real_pipeline, reply_message, tap, waiting_job  # noqa: F401
 from test_queue import choices, ctx, fake_enrich, send_words, settle, states
 
 pytestmark = pytest.mark.anyio
@@ -29,7 +30,7 @@ async def reply(p, bot, text, prompt_id):
 
 
 async def edit(p, bot, job, text):
-    """Tap ✏️ Edit word and answer its prompt."""
+    """Tap ✏️ Edit and answer its prompt."""
     await on_edit(tap(f"edit:{job.id}")[0], ctx(bot, p))
     sent = await reply(p, bot, text, bot.next_id)
     await settle(p)
@@ -52,7 +53,7 @@ def test_entry_text_is_read_back_the_same(parts):
     assert (entry.word, entry.translation, entry.comment) == parts
 
 
-# --- ✏️ Edit word ---
+# --- ✏️ Edit ---
 
 
 async def test_the_new_word_replaces_everything_and_keeps_its_place(real_pipeline):  # noqa: F811
@@ -72,7 +73,7 @@ async def test_the_new_word_replaces_everything_and_keeps_its_place(real_pipelin
     assert await reply(p, bot, "largo", 500) == []
 
     job = p.store.get(first.id)
-    assert (job.word, job.entry.word, job.entry.comment) == ("largo", "largo", "my comment")
+    assert (job.word, job.entry.word, job.entry.comment) == ("largo", "largo", None)
     assert (job.state, job.allow_duplicate, job.quote_position) == (State.RECEIVED, False, None)
     assert (job.picture_choice, job.audio, job.meanings, job.base_form) == ({}, [], {}, None)
     assert (job.image_candidates, job.image_query, job.image_batch, job.seen_urls) == ([], None, 0, [])
@@ -88,15 +89,150 @@ async def test_the_new_word_replaces_everything_and_keeps_its_place(real_pipelin
 
 
 @pytest.mark.parametrize("text, translation, comment", [
-    ("largo", "long", "c"), ("largo = wide", "wide", "c"), ("largo = wide = d", "wide", "d"), ("largo == d", "long", "d"),
+    ("largo", None, None), ("largo: wide", "wide", None), ("largo = wide = d", "wide", "d"), ("largo :: d", None, "d"),
 ])
-async def test_own_translation_and_comment_stay_unless_given_again(real_pipeline, text, translation, comment):  # noqa: F811
+async def test_the_reply_replaces_the_whole_line(real_pipeline, text, translation, comment):  # noqa: F811
     p, bot = real_pipeline, FakeBot()
     fake_enrich(p, source="DeepL")
     (job,) = await send_words(bot, p, ["lagra = long = c"])
     await edit(p, bot, job, text)
     entry = p.store.get(job.id).entry
     assert (entry.word, entry.translation, entry.comment) == ("largo", translation, comment)
+
+
+@pytest.mark.parametrize("parts, line", [
+    (("gato", None, None), "gato"),
+    (("el gato", "cat", None), "el gato: cat"),
+    (("el gato", "cat", "informal"), "el gato: cat: informal"),
+    (("gato", None, "you love them"), "gato :: you love them"),
+    (("gato", "cat", "x: y"), "gato: cat: x: y"),
+    (("gato", "cat: the animal", None), "gato = cat: the animal"),
+    (("gato", "cat", "a = b"), "gato = cat = a = b"),
+    (("son las 3:00", None, None), "son las 3:00 ="),
+])
+def test_the_line_to_copy_is_read_back_the_same(parts, line):
+    assert edit_line(*parts) == line
+    entry = parse_entry(line, "es")
+    assert (entry.word, entry.translation, entry.comment) == parts
+
+
+async def test_the_prompt_shows_the_line_to_copy(real_pipeline):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    job = waiting_job(p)
+    p.store.update(job.id, translation="cat & <kitty>")
+    await on_edit(tap(f"edit:{job.id}")[0], ctx(bot, p))
+    (args, kwargs) = next((a, k) for name, a, k in bot.calls if name == "send_message")
+    assert "<code>gato: cat &amp; &lt;kitty&gt;</code>" in args[1] and kwargs["parse_mode"] == "HTML"
+    p.store.update(job.id, translation="x" * 5000)
+    await on_edit(tap(f"edit:{job.id}")[0], ctx(bot, p))
+    assert "<code>" not in bot.calls[-2][1][1]  # then the earlier prompt is deleted
+
+
+# --- the same word ---
+
+
+class Translator:
+    def __init__(self, answer="cat", error=None):
+        self.answer, self.error, self.asked = answer, error, []
+
+    async def translate(self, texts, source, target, context=None):
+        self.asked.append(texts)
+        if self.error:
+            raise self.error
+        return [self.answer]
+
+
+AUDIO = [{"word": "gato", "options": [], "batches": [], "files": {}, "ticked": None, "no_audio": False,
+          "album_ids": [72], "error": None, "fetched_at": "2026-12-28T00:00:00+00:00"}]
+
+
+def same_word_job(p, **fields):
+    p._save(1, "own.webp", b"own")
+    fields = {"audio": AUDIO, "picture_choice": {"own": True, "file": "own.webp"}, "meanings": {}, **fields}
+    return p.store.update(waiting_job(p).id, translations={"options": [], "ticked": [0]}, **fields)
+
+
+async def test_the_same_word_keeps_its_audio_and_picture(real_pipeline, picture_search):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    p.translator = Translator()
+    job = same_word_job(p)
+    assert await edit(p, bot, job, "gato: kitty: informal") == []
+    after = p.store.get(job.id)
+    assert (after.state, after.translation, after.translation_source) == (State.AWAITING_CHOICE, "kitty", "you")
+    assert (after.entry.comment, after.translations) == ("informal", {})
+    assert (after.audio, after.picture_choice) == (job.audio, job.picture_choice)
+    assert (p.media_dir(job.id) / "own.webp").exists()
+    assert [q for q, _ in picture_search] == ["kitty"] and after.image_query == "kitty"
+    assert p.translator.asked == [] and p.busy == set()
+    assert "kitty" in choices(bot)[-1]
+
+
+async def test_only_the_comment_changes(real_pipeline, picture_search):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    job = same_word_job(p, translation_source="DeepL")
+    await edit(p, bot, job, "gato: cat: informal")
+    after = p.store.get(job.id)
+    assert (after.entry.comment, after.translation_source, after.translations) == ("informal", "DeepL", job.translations)
+    assert picture_search == [] and after.image_candidates == job.image_candidates
+    commented = [w for w in after.warnings if "informal" in w]
+    await edit(p, bot, after, "gato: cat")
+    after = p.store.get(job.id)
+    assert after.entry.comment is None and not set(commented) & set(after.warnings)
+
+
+async def test_without_a_translation_deepl_is_asked_again(real_pipeline, picture_search):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    p.translator = Translator("tomcat")
+    job = same_word_job(p)
+    await edit(p, bot, job, "gato")
+    after = p.store.get(job.id)
+    assert (after.translation, after.translation_source, after.entry.translation) == ("tomcat", "DeepL", None)
+    assert [q for q, _ in picture_search] == ["tomcat"]
+
+
+async def test_a_deepl_failure_changes_nothing(real_pipeline, picture_search):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    p.translator = Translator(error=TranslationError("DeepL is down"))
+    job = same_word_job(p)
+    await edit(p, bot, job, "gato")
+    after = p.store.get(job.id)
+    assert (after.raw_text, after.translation, after.state) == (job.raw_text, "cat", State.AWAITING_CHOICE)
+    assert picture_search == [] and p.busy == set()
+    assert any("DeepL is down" in str(args[1]) for name, args, _ in bot.calls if name == "send_message")
+
+
+async def test_cancel_during_the_translation(real_pipeline, picture_search):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    job = same_word_job(p)
+
+    class Cancelling(Translator):
+        async def translate(self, *args, **kwargs):
+            await p.cancel(job.id)
+            return ["tomcat"]
+
+    p.translator = Cancelling()
+    await edit(p, bot, job, "gato")
+    after = p.store.get(job.id)
+    assert (after.state, after.translation) == (State.CANCELLED, "cat") and picture_search == []
+
+
+async def test_english_pictures_do_not_depend_on_the_translation(real_pipeline, picture_search):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    config = replace(DECK.config, language="en", translate_to="ES")
+    job = same_word_job(p, deck=config)
+    await edit(p, bot, job, "gato: minino")
+    assert p.store.get(job.id).translation == "minino" and picture_search == []
+
+
+async def test_the_base_form_keeps_the_users_translation_and_comment(real_pipeline):  # noqa: F811
+    p, bot = real_pipeline, FakeBot()
+    fake_enrich(p, source="DeepL")
+    (job,) = await send_words(bot, p, ["llevando = carry = c"])
+    p.store.update(job.id, base_form="llevar")
+    await on_base_form(tap(f"base:{job.id}")[0], ctx(bot, p))
+    await settle(p)
+    entry = p.store.get(job.id).entry
+    assert (entry.word, entry.translation, entry.comment) == ("llevar", "carry", "c")
 
 
 async def test_a_reply_that_is_not_one_word_changes_nothing(real_pipeline):  # noqa: F811
@@ -220,7 +356,7 @@ async def test_base_form_button(real_pipeline):  # noqa: F811
     async with net.new_client() as p.http:
         job = await p.enrich(p.store.create(1, 2, "llevando", parse_entry("llevando", "es"), words_only()))
     assert job.base_form == "llevar"
-    assert labels(choice_message(job)[1]) == ["✏️ Edit word", "→ llevar", "✅ Add", "✖️ Cancel"]
+    assert labels(choice_message(job)[1]) == ["✏️ Edit", "→ llevar", "✅ Add", "✖️ Cancel"]
 
     p.store.update(job.id, state=State.AWAITING_CHOICE, picker_message_id=50)
     fetched = fake_enrich(p, warnings=["shown"])

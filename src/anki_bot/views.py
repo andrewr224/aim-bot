@@ -2,7 +2,7 @@
 
 Pure functions: text and keyboards from a job, no sending. The choice message
 holds every button for one entry: a 🔊 block per term, the 📖 meanings, the pictures, the
-translations, then ✏️ Edit word and ✅ Add / ✖️ Cancel (PLAN.md §13–14, §18, §20, §23–24). It is rebuilt from the job after every change.
+translations, then ✏️ Edit and ✅ Add / ✖️ Cancel (PLAN.md §13–14, §18, §20, §23–24). It is rebuilt from the job after every change.
 """
 
 from __future__ import annotations
@@ -86,9 +86,9 @@ MAX_BASE_FORM = 24  # characters on its button
 
 
 def add_rows(job: Job) -> list[list[Button]]:
-    """The end of every choice message: ✏️ Edit word, with the base form if there is one
-    (PLAN.md §23); then ✅ Add, the one approval, and ✖️ Cancel."""
-    edit = [Button("✏️ Edit word", callback_data=f"edit:{job.id}")]
+    """The end of every choice message: ✏️ Edit, with the base form if there is one
+    (PLAN.md §23, §26); then ✅ Add, the one approval, and ✖️ Cancel."""
+    edit = [Button("✏️ Edit", callback_data=f"edit:{job.id}")]
     if job.base_form:
         edit.append(Button(f"→ {shorten(job.base_form, MAX_BASE_FORM)}", callback_data=f"base:{job.id}"))
     return [edit, [

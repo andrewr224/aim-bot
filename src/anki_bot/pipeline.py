@@ -29,7 +29,7 @@ from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
 from .decks import ENGLISH_ROLES, DeckConfig
 from .images import SearchResult, compress, find_candidates, image_query
-from .parser import entry_text, lookup_form, parse_entry, slugify
+from .parser import Entry, entry_text, lookup_form, parse_entry, slugify
 from .store import UNFINISHED, Job, JobStore, State
 from .translate import DeepLTranslator, TranslationError, clean_translations, picture_english, translate_entry
 
@@ -689,16 +689,15 @@ class Pipeline:
     # --- another word: AWAITING_CHOICE → RECEIVED (PLAN.md §23) ---
 
     def edit_word(self, job: Job, text: str) -> Job | None:
-        """Replace the job's word with ``text``, which may also give a translation and a
-        comment; the user's earlier ones stay if it does not. Everything fetched is
-        dropped, and the job is fetched again in the same place in its queue.
+        """Replace the job's line with ``text``: a translation or comment it does not give
+        is gone (PLAN.md §26). Everything fetched is dropped, and the job is fetched again
+        in the same place in its queue.
 
         The ids of the messages on screen stay in the job, to delete them. Returns None if
         it had left AWAITING_CHOICE. Raises ParseError.
         """
-        old, new = job.entry, parse_entry(text, job.deck.language)
-        raw = entry_text(new.word, new.translation or old.translation, new.comment or old.comment)
-        entry = parse_entry(raw, job.deck.language)
+        entry = parse_entry(text, job.deck.language)
+        raw = entry_text(entry.word, entry.translation, entry.comment)
         if not self.store.transition(
             job.id, State.AWAITING_CHOICE, State.RECEIVED,
             raw_text=raw, word=entry.word, terms=[[t.original, t.lookup] for t in entry.terms],
@@ -712,6 +711,40 @@ class Pipeline:
         self.remove_media(job.id)
         log.info("job %s: %r edited to %r", job.id, job.word, entry.word)
         return self.store.get(job.id)
+
+    async def edit_details(self, job: Job, entry: Entry) -> tuple[Job | None, str | None]:
+        """The same word with another translation or comment (PLAN.md §26). The job stays in
+        AWAITING_CHOICE with its audio, meanings and selected picture.
+
+        Returns (the updated job, the words to search new pictures for, if they changed). The
+        job is None if it had left AWAITING_CHOICE. Raises TranslationError, changing nothing.
+        """
+        translation, source = entry.translation, "you"
+        if job.deck.has("translation"):
+            translation, source = await translate_entry(entry, self.translator, job.deck)
+        # Read again: a picture search or a tick may have finished during the translation.
+        current = self.store.get(job.id)
+        fields = {}
+        if translation != current.translation:
+            fields = {"translation": translation, "translation_source": source, "translations": {}}
+        old = comment_warnings(current)
+        raw = entry_text(entry.word, entry.translation, entry.comment)
+        if not self.store.transition(
+            job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, raw_text=raw, quote_position=None, **fields
+        ):
+            return None, None
+        updated = self.store.get(job.id)
+        warnings = comment_warnings(updated) + [w for w in current.warnings if w not in old]
+        query = None
+        if fields and job.deck.has("picture") and job.deck.language != "en":  # English searches the word
+            query, problems = await self._picture_query(updated, translation)
+            warnings += [w for w in problems if w not in warnings]
+            if query == current.image_query:
+                query = None
+        log.info("job %s: %r: translation or comment edited", job.id, job.word)
+        if not self.store.transition(job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, warnings=warnings):
+            return None, None
+        return self.store.get(job.id), query
 
     # --- AWAITING_CHOICE → READY ---
 

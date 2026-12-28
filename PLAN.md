@@ -1064,7 +1064,7 @@ So the context should be a definition rather than a part of speech, and the answ
     - Meanings that are only grammar ("plural of …") are not asked, and an article picks the part of speech: `to sound` asks only the verbs, `el largo` only the nouns. At most 24 meanings and 10 options. New column `translations_json` in `jobs`.
     - Every deck uses DeepL, also Spanish or Portuguese into English, where it misses some meanings that Wiktionary states outright (`largo`: "length").
 
-    **Open: typing one's own translation in the choice message.** Not decided, left for later. Perhaps the most useful way is to edit the whole translation field as one text, rather than adding to or replacing DeepL's.
+    Typing one's own translation in the choice message, open until 2026-12-28, is settled in §26.
 
     Telegram test: `sound`, `banco`, `largo`.
 
@@ -1074,3 +1074,17 @@ So the context should be a definition rather than a part of speech, and the answ
 - **Updating cards already in Anki:** for example adding missing audio or pictures, or replacing a picture. Wanted, details not discussed yet.
 - **Definitions for Spanish and Portuguese:** Wiktionary through the same service explains these words in English, which mostly repeats the translation. For definitions in the language itself, rae-api.com (unofficial; 100 requests a day, 5,000 with a free key) works for Spanish words, but it had neither phrase tried. Dicionário Aberto works for Portuguese but is dated (no `geladeira`). An AI model could pick the meaning and simplify the wording, for a small cost.
 
+## 26. Editing the whole line (milestone 27)
+
+Discussed 2026-12-28. **✏️ Edit** (was ✏️ Edit word, §23) replaces the word's whole line, so it is also how to type one's own translation.
+
+27. **Edit replaces the line** (done 2026-12-28).
+    - The prompt shows the current line as monospace text, which Telegram copies when tapped: `el gato: cat`. A button cannot both copy and tell the bot about the tap, so copying is a second tap.
+    - The line uses `:`, or `=` when the colon would be read differently (a colon in the word or translation).
+    - The reply is the whole truth, unlike §23: without a translation DeepL is asked again, and without a comment there is none. `el gato: cat, kitty` adds a translation.
+    - **Another word:** everything is fetched again, as in §23. A pasted translation counts as the user's.
+    - **The same word:** the job stays in its choice. The audio, meanings and selected picture stay. New pictures are searched only if the English to search for changed; English decks search the word, so theirs stay. If DeepL fails, nothing changes.
+    - **→ llevar** changes only the word: the user's own translation and comment stay.
+    - Tests: the line for every combination, each kind of reply, what is kept for the same word, a DeepL failure, `/cancel` during the translation.
+
+    Telegram test: `el gato` → tap the line, paste, `el gato: kitty`; then `el gato`; `lagra` → `largo`; a comment added and removed.

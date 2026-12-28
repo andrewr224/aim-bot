@@ -85,6 +85,20 @@ def entry_text(word: str, translation: str | None, comment: str | None) -> str:
     return word
 
 
+def edit_line(word: str, translation: str | None, comment: str | None) -> str:
+    """The line to copy and correct (PLAN.md §26): with ":", as the user types it, unless
+    only "=" is read back as the same parts."""
+    line = word
+    if comment:
+        line = f"{word}: {translation}: {comment}" if translation else f"{word} :: {comment}"
+    elif translation:
+        line = f"{word}: {translation}"
+    entry = parse_entry(line, "en")  # the language only matters for the lookups
+    if (entry.word, entry.translation, entry.comment) == (word, translation or None, comment or None):
+        return line
+    return entry_text(word, translation, comment)
+
+
 @dataclass(frozen=True)
 class Line:
     """One word of a message, where it is in the message, and its entry."""
