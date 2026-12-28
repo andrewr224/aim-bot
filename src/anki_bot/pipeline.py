@@ -16,14 +16,16 @@ import logging
 import re
 import secrets
 import shutil
+import unicodedata
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 
 from . import audio as au
+from . import card as cards
 from . import dictionary, forvo, media
 from .anki import AnkiClient, AnkiError, AnkiUnavailable, check_deck
 from .config import Settings
@@ -36,6 +38,7 @@ from .translate import DeepLTranslator, TranslationError, clean_translations, pi
 log = logging.getLogger(__name__)
 
 MAX_DUPLICATES_SHOWN = 5
+MAX_DUPLICATES_READ = 200  # to put the exact matches first
 ALREADY_HANDLED = "This one is already handled."
 MAX_PICTURES = 4  # on one card
 TOO_MANY_PICTURES = f"A card holds up to {MAX_PICTURES} pictures. Untick one first."
@@ -45,7 +48,6 @@ MAX_TRANSLATIONS = 10  # to choose from, with the one from before
 BASE_FORM_TIMEOUT = 8.0  # seconds; the button is not worth holding a word up for
 STALE_AFTER = timedelta(minutes=105)  # Forvo's mp3 links expire after about 2 h
 _SEARCH_SPECIALS = re.compile(r'([\\*_":])')
-_TAG = re.compile(r"<[^>]*>")
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,8 @@ class Match:
 
     word: str
     translation: str
+    # Set if ✏️ Update card can change it: it has the deck's note type.
+    note_id: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,50 @@ class DuplicateFound(AnkiError):
         self.matches = matches
 
 
+class CardChanged(AnkiError):
+    """The card to update was changed in Anki after its choice message was made."""
+
+
+async def read_note(anki: AnkiClient, note_id: int) -> dict[str, str]:
+    infos = await anki.notes_info([note_id])
+    if not infos or not infos[0].get("fields"):
+        raise AnkiError("that card is not in Anki any more")
+    return {name: f["value"] for name, f in infos[0]["fields"].items()}
+
+
+async def read_media(anki: AnkiClient, src: str | None) -> bytes | None:
+    for name in cards.file_names(src) if src else []:
+        data = await anki.retrieve_media_file(name)
+        if data:
+            return data
+    return None
+
+
+def same_fields(now: dict[str, str], fields: dict[str, str]) -> bool:
+    """Whether the note has these fields. Anki may save accents in another Unicode form."""
+    def norm(text: str) -> str:
+        return unicodedata.normalize("NFC", text)
+
+    return all(norm(now.get(name, "")) == norm(value) for name, value in fields.items())
+
+
+async def write_note(anki: AnkiClient, note_id: int, fields: dict[str, str]) -> None:
+    await anki.update_note_fields(note_id, fields)
+    if not same_fields(await read_note(anki, note_id), fields):
+        # A known limit of AnkiConnect: an open editor writes its old text back.
+        raise AnkiError("Anki did not keep the change. Close the card in Anki's Browser, then send the word again")
+
+
+def one_recording(job: Job) -> bool:
+    """The card has one recording and the job one term, so a tick replaces the other."""
+    return len(job.card.get("sounds", [])) == 1 and len(job.audio) == 1
+
+
+def with_sound(card: dict, number: int, keep: bool) -> dict:
+    sounds = [{**s, "keep": keep} if n == number else s for n, s in enumerate(card["sounds"])]
+    return {**card, "sounds": sounds}
+
+
 def media_name(prefix: str, word: str, job_id: int, ext: str) -> str:
     """pic_gato_4_3f9a1c2e.jpg: the random part keeps names unique across databases,
     so a new note never replaces another note's file in Anki's media folder."""
@@ -127,11 +175,6 @@ def duplicate_query(deck: DeckConfig, lookup: str) -> str:
     pattern = pattern.replace('"', '\\"')  # the only character Anki needs escaped after re:
     fields = " OR ".join(f'"{search_text(name)}:re:{pattern}"' for name in deck.word_fields)
     return f'deck:"{search_text(deck.deck)}" ({fields})'
-
-
-def plain_text(field_html: str) -> str:
-    """A field's HTML as one line of text: tags dropped, entities decoded, spaces squeezed."""
-    return " ".join(html.unescape(_TAG.sub(" ", field_html)).split())
 
 
 class Pipeline:
@@ -377,6 +420,10 @@ class Pipeline:
         """Save a shown batch. Returns the updated job, or None if it left AWAITING_CHOICE."""
         term = dict(step.term)
         term["album_ids"] = album_ids if step.new_word else [*job.audio[step.index]["album_ids"], *album_ids]
+        if job.card:  # the card has its audio: new recordings are only offered
+            old = job.audio[step.index]
+            keep = {"ticked": None, "no_audio": True} if step.new_word else {k: old[k] for k in ("ticked", "no_audio")}
+            term.update(keep)
         warnings = list(job.warnings) + [w for w in step.warnings if w not in job.warnings]
         if not self._set_audio(job, step.index, term, warnings=warnings):
             self.drop_audio(job, step)
@@ -399,7 +446,10 @@ class Pipeline:
         if job.state is not State.AWAITING_CHOICE or not 0 <= index < len(job.audio):
             return None
         term = au.tick(job.audio[index], track)
-        if term is None or not self._set_audio(job, index, term):
+        fields = {}
+        if one_recording(job):  # one or the other
+            fields["card"] = with_sound(job.card, 0, False)
+        if term is None or not self._set_audio(job, index, term, **fields):
             return None
         return self.store.get(job.id)
 
@@ -597,7 +647,7 @@ class Pipeline:
         )
         return None
 
-    async def select_own(self, job: Job, data: bytes) -> bool:
+    async def select_own(self, job: Job, data: bytes, *, is_gif: bool = False) -> bool:
         """Add a file the user sent to the selected pictures (PLAN.md §15.1, §27). The
         caller checks that there is room for it.
 
@@ -605,7 +655,7 @@ class Pipeline:
         Returns False if the job left AWAITING_CHOICE meanwhile (a /cancel).
         """
         picture, ext = await media.prepare(
-            data, self.settings.image_max_side, self.settings.image_keep_max_kb
+            data, self.settings.image_max_side, self.settings.image_keep_max_kb, is_gif=is_gif
         )
         current = self.store.get(job.id)
         if current is None or current.state is not State.AWAITING_CHOICE:
@@ -622,7 +672,8 @@ class Pipeline:
         return len(rest) < len(job.picture_choice) and self._set_choice(job.id, rest)
 
     def _set_choice(self, job_id: int, choice: list[dict]) -> bool:
-        """Save the selection while the job waits for Add; files no longer in it are deleted."""
+        """Save the selection while the job waits for Add; files no longer in it are deleted,
+        except the previews of the card's own pictures, which can be ticked again."""
         before = self.store.get(job_id)
         if before is None or not self.store.transition(
             job_id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, picture_choice=choice
@@ -630,7 +681,7 @@ class Pipeline:
             return False
         kept = {c["file"] for c in choice}
         for old in before.picture_choice:
-            if old["file"] not in kept:
+            if old["file"] not in kept and "card" not in old:
                 (self.media_dir(job_id) / old["file"]).unlink(missing_ok=True)
         return True
 
@@ -668,8 +719,12 @@ class Pipeline:
         for exc in errors:
             if not isinstance(exc, TranslationError):
                 raise exc
-        options = [{"text": job.translation, "source": job.translation_source, "pos": "", "meaning": ""}]
-        seen = {job.translation.casefold(), *(p.strip().casefold() for p in job.translation.split(","))}
+        before = job.translations or {  # not empty only for a card being updated (§28)
+            "options": [{"text": job.translation, "source": job.translation_source, "pos": "", "meaning": ""}],
+            "ticked": [0],
+        }
+        options = list(before["options"])
+        seen = {part.strip().casefold() for o in options for part in (o["text"], *o["text"].split(","))}
         for (_, sense), text in zip(asked, answers, strict=True):
             if isinstance(text, str) and text and text.casefold() not in seen:
                 seen.add(text.casefold())
@@ -677,31 +732,33 @@ class Pipeline:
         log.info(
             "job %s: %d meaning(s), %d failed -> %r", job.id, len(asked), len(errors), [o["text"] for o in options]
         )
-        if errors and len(options) == 1:
+        nothing_new = len(options) == len(before["options"])
+        if errors and nothing_new:
             return None, str(errors[0])
         problem = f"Some meanings could not be translated: {errors[0]}" if errors else None
-        if len(options) == 1:
+        if nothing_new:
             problem = f"No other translations found for “{job.word}”."
-        state = {"options": options[:MAX_TRANSLATIONS], "ticked": [0]}
+        state = {"options": options[:MAX_TRANSLATIONS], "ticked": before["ticked"]}
         if not self.store.transition(job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, translations=state):
             return None, None
         return self.store.get(job.id), problem
 
     def tick_translation(self, job: Job, index: int) -> Job | None:
         """Tick or untick an option; the note gets the ticked ones. None if the tap does
-        not apply, which includes unticking the last one."""
+        not apply, which includes unticking the last one, unless it is for a card that has
+        no translation."""
         options = job.translations.get("options", [])
         if not 0 <= index < len(options):
             return None
         ticked = sorted(set(job.translations["ticked"]) ^ {index})
-        if not ticked:
+        if not ticked and (not job.card or job.card["translation"]):
             return None
         chosen = [options[i] for i in ticked]
         if not self.store.transition(
             job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE,
             translations={**job.translations, "ticked": ticked},
-            translation=", ".join(o["text"] for o in chosen),
-            translation_source=" + ".join(dict.fromkeys(o["source"] for o in chosen)),
+            translation=", ".join(o["text"] for o in chosen) or None,
+            translation_source=" + ".join(dict.fromkeys(o["source"] for o in chosen)) or None,
         ):
             return None
         return self.store.get(job.id)
@@ -725,7 +782,7 @@ class Pipeline:
             translation=None, translation_source=None, translations={}, allow_duplicate=False,
             audio=[], audio_files=[], meanings={}, base_form=None, warnings=[],
             image_candidates=[], image_query=None, image_paging={}, seen_urls=[], image_batch=0,
-            picture_choice=[], chosen_image=None,
+            picture_choice=[], chosen_image=None, card={},
         ):
             return None
         self.remove_media(job.id)
@@ -740,7 +797,9 @@ class Pipeline:
         job is None if it had left AWAITING_CHOICE. Raises TranslationError, changing nothing.
         """
         translation, source = entry.translation, "you"
-        if job.deck.has("translation"):
+        # A card with only pictures does not get a translation nobody asked for (§28).
+        without = job.card and not entry.translation and not job.translation
+        if job.deck.has("translation") and not without:
             translation, source = await translate_entry(entry, self.translator, job.deck)
         # Read again: a picture search or a tick may have finished during the translation.
         current = self.store.get(job.id)
@@ -776,7 +835,7 @@ class Pipeline:
         current = self.store.get(job.id)
         if current is None:
             return False
-        chosen = " ".join(c["file"] for c in current.picture_choice) or None
+        chosen = " ".join(c["file"] for c in current.picture_choice if "card" not in c) or None
         return self.store.transition(job.id, State.AWAITING_CHOICE, State.READY, chosen_image=chosen)
 
     async def choose(self, job: Job, number: int | None, batch: int | None = None) -> bool:
@@ -813,16 +872,30 @@ class Pipeline:
             ids.update(await anki.find_notes(duplicate_query(job.deck, term.lookup)))
         if not ids:
             return []
-        infos = await anki.notes_info(sorted(ids)[:MAX_DUPLICATES_SHOWN])
+        infos = await anki.notes_info(sorted(ids)[:MAX_DUPLICATES_READ])
 
         def first(info: dict, names: list[str]) -> str:
-            texts = (plain_text(info["fields"].get(name, {}).get("value", "")) for name in names)
+            # Some cards have the recording next to the word.
+            texts = (cards.text_of(info["fields"].get(name, {}).get("value", "")) for name in names)
             return next((t for t in texts if t), "")
 
-        return [
-            Match(word=first(i, job.deck.word_fields), translation=first(i, job.deck.fields_with("translation")))
+        matches = [
+            Match(
+                word=first(i, job.deck.word_fields),
+                translation=first(i, job.deck.fields_with("translation")),
+                note_id=i.get("noteId") if i.get("modelName") == job.deck.note_type else None,
+            )
             for i in infos
         ]
+        wanted = {t.lookup.casefold() for t in job.entry.terms}
+
+        def exact(match: Match) -> bool:
+            return any(
+                lookup_form(w.strip(), job.deck.language).casefold() in wanted for w in match.word.split(",")
+            )
+
+        # The word itself before the phrases that contain it.
+        return sorted(matches, key=lambda m: not exact(m))[:MAX_DUPLICATES_SHOWN]
 
     async def check_before_picker(self, job: Job) -> list[Match]:
         """Run the duplicate check on an ENRICHED job.
@@ -871,13 +944,172 @@ class Pipeline:
             self.remove_media(job_id)
         return new
 
+    # --- updating a card (PLAN.md §28): CONFIRM_DUPLICATE(_READY) → ENRICHED ---
+
+    async def load_card(self, job: Job, note_id: int) -> Job | None:
+        """Turn the job into an update of a card in Anki, with everything as the card has it.
+
+        ``job.card`` then holds the note's fields as they are now, its translation, and its
+        pictures and recordings, with previews in the job's media folder. The job goes back
+        to ENRICHED, so its choice message comes when it is its turn. None if the job had
+        moved on. Raises AnkiUnavailable or AnkiError, changing nothing.
+        """
+        warnings: list[str] = []
+        async with AnkiClient(self.settings.anki_connect_url) as anki:
+            fields = await read_note(anki, note_id)
+            pictures = []
+            for found in cards.pictures(fields, job.deck):
+                data = await read_media(anki, found["src"])
+                picture = await self._card_picture(job, found, data) if data else None
+                if picture is None:
+                    warnings.append(f"One picture on the card stays as it is: I could not open “{found['src'] or 'a web picture'}”")
+                else:
+                    pictures.append(picture)
+            sounds = []
+            for found in cards.sounds(fields, job.deck):
+                data = await read_media(anki, found["src"])
+                if data is None:
+                    warnings.append(f"One recording on the card stays as it is: “{found['src']}” is missing in Anki")
+                    continue
+                name = f"card_{secrets.token_hex(4)}.{found['src'].rsplit('.', 1)[-1].lower()}"
+                self._save(job.id, name, data)
+                sounds.append({**found, "file": name, "keep": True})
+
+        text = cards.translation(fields, job.deck)
+        again = bool(job.card)  # the card changed in Anki after the choice was made
+        options = [{"text": text, "source": "card", "pos": "", "meaning": ""}] if text else []
+        ticked = [0] if text else []
+        if cards.translation_field(job.deck) and job.translation and job.translation.casefold() != (text or "").casefold():
+            options.append({"text": job.translation, "source": job.translation_source, "pos": "", "meaning": ""})
+            if again and job.translation != job.card["translation"]:
+                ticked = [len(options) - 1]
+        chosen = options[ticked[0]] if ticked else {"text": None, "source": None}
+        # Only the first batch is shown again, so a tick on a later one goes.
+        terms = [{**t, "batches": t["batches"][:1]} for t in job.audio]
+        terms = [t if again and au.ticked_track(t) else au.no_audio(t) for t in terms]
+        if again and len(sounds) == len(terms) == 1 and au.ticked_track(terms[0]):
+            sounds[0]["keep"] = False
+        choice = [{"card": n, "file": p["file"]} for n, p in enumerate(pictures)]
+        choice += [c for c in job.picture_choice if "card" not in c]
+        old = [w for w in job.warnings if "on the card stays as it is" not in w]
+        if not self.store.transition(
+            job.id, [State.CONFIRM_DUPLICATE, State.CONFIRM_DUPLICATE_READY], State.ENRICHED,
+            card={"note_id": note_id, "fields": fields, "translation": text, "pictures": pictures, "sounds": sounds},
+            allow_duplicate=True, translation=chosen["text"], translation_source=chosen["source"],
+            translations={"options": options, "ticked": ticked, "more": True} if options else {},
+            picture_choice=choice, chosen_image=None, audio=terms, audio_files=audio_files_of(terms),
+            meanings={}, base_form=None, warnings=warnings + old,
+        ):
+            return None
+        log.info(
+            "job %s: updating note %s: %d picture(s), %d to shrink, %d recording(s)",
+            job.id, note_id, len(pictures), sum("small" in p for p in pictures), len(sounds),
+        )
+        return self.store.get(job.id)
+
+    async def _card_picture(self, job: Job, found: dict, data: bytes) -> dict | None:
+        """A still preview for Telegram and, for a big file, the smaller copy the card will
+        get. None if it cannot be opened."""
+        side, keep = self.settings.image_max_side, self.settings.image_keep_max_kb
+        try:
+            preview = await asyncio.to_thread(compress, data, side, keep)
+        except Exception as exc:
+            log.warning("job %s: card picture %r unusable: %s", job.id, found["src"], describe(exc))
+            return None
+        picture = {**found, "file": f"card_{secrets.token_hex(4)}.jpg"}
+        self._save(job.id, picture["file"], preview)
+        small = await media.shrink(data, side, keep)
+        if small is not None:
+            picture["small"] = media_name("pic", job.entry.terms[0].lookup, job.id, small[1])
+            picture["kb"], picture["small_kb"] = (max(1, round(len(d) / 1024)) for d in (data, small[0]))
+            self._save(job.id, picture["small"], small[0])
+        return picture
+
+    def toggle_card_picture(self, job: Job, number: int) -> str | None:
+        """Tick or untick a picture the card has. Returns None when done, else why not."""
+        if not 0 <= number < len(job.card.get("pictures", [])):
+            return ALREADY_HANDLED
+        others = [c for c in job.picture_choice if c.get("card") != number]
+        if len(others) == len(job.picture_choice):
+            if len(others) >= MAX_PICTURES:
+                return TOO_MANY_PICTURES
+            others.append({"card": number, "file": job.card["pictures"][number]["file"]})
+        return None if self._set_choice(job.id, others) else ALREADY_HANDLED
+
+    def toggle_card_sound(self, job: Job, number: int) -> str | None:
+        """Keep or remove a recording the card has. Returns None when done, else why not."""
+        sounds = job.card.get("sounds", [])
+        if not 0 <= number < len(sounds):
+            return ALREADY_HANDLED
+        keep = not sounds[number]["keep"]
+        fields = {"card": with_sound(job.card, number, keep)}
+        if keep and one_recording(job):  # one or the other
+            terms = [au.no_audio(job.audio[0])]
+            fields |= {"audio": terms, "audio_files": audio_files_of(terms)}
+        done = self.store.transition(job.id, State.AWAITING_CHOICE, State.AWAITING_CHOICE, **fields)
+        return None if done else ALREADY_HANDLED
+
+    async def _update_card(self, job: Job, anki: AnkiClient) -> None:
+        """Write what changed. Raises CardChanged if the card is not as it was when loaded."""
+        card, folder = job.card, self.media_dir(job.id)
+
+        async def store(name: str) -> str:
+            return await anki.store_media_file(name, (folder / name).read_bytes())
+
+        kept = {c["card"] for c in job.picture_choice if "card" in c}
+        images: dict[tuple[str, int], str | None] = {}
+        for n, picture in enumerate(card["pictures"]):
+            if n not in kept:
+                images[picture["field"], picture["index"]] = None
+            elif "small" in picture:
+                images[picture["field"], picture["index"]] = await store(picture["small"])
+        changed = cards.rewrite(
+            card["fields"], job.deck,
+            image_changes=images,
+            sound_changes={(s["field"], s["index"]): None for s in card["sounds"] if not s["keep"]},
+            new_images=[await store(name) for name in (job.chosen_image or "").split()],
+            new_sounds=[await store(name) for name in job.audio_files],
+            new_translation=job.translation if job.translation != card["translation"] else None,
+            comment=job.entry.comment,
+        )
+        now = await read_note(anki, card["note_id"])
+        if not same_fields(now, changed):  # else an earlier try got through, or nothing changes
+            if not same_fields(now, {name: card["fields"][name] for name in changed}):
+                raise CardChanged
+            # Saved first: with ``fields`` it is what ↩️ Undo needs.
+            self.store.update(job.id, card={**card, "written": changed})
+            await write_note(anki, card["note_id"], changed)
+        self.store.update(job.id, card={**card, "written": changed})
+
+    async def undo_update(self, job_id: int) -> str | None:
+        """↩️ Undo: put the fields back as they were. Returns None when done, else why not."""
+        async with self._add_lock:
+            job = self.store.get(job_id)
+            if job is None or not job.card.get("written"):
+                return ALREADY_HANDLED
+            written = job.card["written"]
+            before = {name: job.card["fields"][name] for name in written}
+            try:
+                async with AnkiClient(self.settings.anki_connect_url) as anki:
+                    now = await read_note(anki, job.card["note_id"])
+                    if not same_fields(now, written) and not same_fields(now, before):
+                        return "The card was changed in Anki since, so I left it alone."
+                    await write_note(anki, job.card["note_id"], before)
+            except AnkiUnavailable:
+                return "Open Anki first, then tap Undo again."
+            except AnkiError as exc:
+                return f"Not undone: {exc}"
+            self.store.update(job_id, card={**job.card, "written": {}})
+        log.info("job %s: update of note %s undone", job_id, job.card["note_id"])
+        return None
+
     # --- READY → ADDED ---
 
     async def try_add(self, job_id: int) -> Job | None:
         """Add a READY job to Anki. Returns the ADDED job, or None if it was not READY.
 
         Raises AnkiUnavailable (the job stays READY), DuplicateFound (the job now
-        waits in CONFIRM_DUPLICATE_READY) or AnkiError (the job is FAILED; AddFailed
+        waits in CONFIRM_DUPLICATE_READY), CardChanged (the same, for a card to update) or AnkiError (the job is FAILED; AddFailed
         for a problem outside Anki, such as a missing media file).
         """
         async with self._add_lock:
@@ -887,6 +1119,9 @@ class Pipeline:
             tag = job_tag(job)
             try:
                 async with AnkiClient(self.settings.anki_connect_url) as anki:
+                    if job.card:
+                        await self._update_card(job, anki)
+                        return self._finish(job, job.card["note_id"])
                     # An earlier add may have reached Anki even though its reply timed
                     # out (Anki busy); the job's tag finds that note.
                     earlier = await anki.find_notes(f"tag:{search_text(tag)}")
@@ -909,7 +1144,7 @@ class Pipeline:
                     await self._drop_tag(anki, note_id, tag)
             except AnkiUnavailable:
                 raise
-            except DuplicateFound:
+            except (DuplicateFound, CardChanged):
                 self._ask_duplicate_after_choice(job.id)
                 raise
             except AnkiError as exc:
@@ -924,10 +1159,14 @@ class Pipeline:
                 log.warning("job %s: could not add: %s", job.id, error)
                 self.store.update(job.id, state=State.FAILED, error=error)
                 raise AddFailed(error) from exc
-            changes = speaker_changes(job)
-            self.store.mark_added(job.id, job.deck.language, changes, au.SCORE_CAP)
-            job = self.store.get(job.id)
-        log.info("job %s: added note %s for %r", job.id, note_id, job.word)
+            return self._finish(job, note_id)
+
+    def _finish(self, job: Job, note_id: int) -> Job:
+        """The note is in Anki: ADDED, the speaker points, and the job's files go."""
+        changes = speaker_changes(job)
+        self.store.mark_added(job.id, job.deck.language, changes, au.SCORE_CAP)
+        job = self.store.get(job.id)
+        log.info("job %s: %s note %s for %r", job.id, "updated" if job.card else "added", note_id, job.word)
         if changes:
             log.info("job %s: speaker points %s", job.id, ", ".join(f"{u} {d:+d}" for u, d in changes))
         self.remove_media(job.id)
@@ -981,6 +1220,12 @@ class Pipeline:
         log.info("job %s: cancelled from %s", job_id, job.state)
         self.remove_media(job_id)
         return True, self.store.get(job_id)
+
+    def remove_media_if_done(self, job_id: int) -> None:
+        """For files written after the job ended, e.g. by a /cancel."""
+        job = self.store.get(job_id)
+        if job is None or job.state not in UNFINISHED:
+            self.remove_media(job_id)
 
     def remove_media(self, job_id: int) -> None:
         shutil.rmtree(self.media_dir(job_id), ignore_errors=True)
@@ -1039,6 +1284,8 @@ def nothing_to_approve(job: Job) -> bool:
     """True when the user would only be tapping Add (PLAN.md §17.3): no picture,
     audio or meaning to choose, no translation from DeepL to check, and no warning to read."""
     deck = job.deck
+    if job.card:
+        return False
     if deck.has("picture") or deck.has("audio") or deck.needs_dictionary:
         return False
     if deck.has("translation") and job.translation_source != "you":
@@ -1101,7 +1348,11 @@ def word_and_translation(job: Job) -> str:
 
 
 def format_summary(job: Job) -> str:
-    """The line a word leaves behind once added (PLAN.md §18.3)."""
+    """The line a word leaves behind once added (PLAN.md §18.3) or updated (§28)."""
+    if job.card:
+        written = job.card.get("written")
+        what = f"changed {', '.join(written)}" if written else "nothing to change"
+        return f"✅ Updated: {card_word(job)} · {what}"
     text = f"✅ Added: {word_and_translation(job)}"
     if job.entry.comment and job.deck.has("comment"):
         text += f" · 💬 {job.entry.comment}"
@@ -1114,6 +1365,13 @@ def format_summary(job: Job) -> str:
 def format_waiting(job: Job) -> str:
     """The line for a word approved while Anki is closed; edited once it is added."""
     return f"⏳ {word_and_translation(job)}: waiting for Anki"
+
+
+def card_word(job: Job) -> str:
+    """The word as the card being updated has it, without a recording next to it."""
+    fields = job.card["fields"]
+    words = (cards.text_of(fields.get(name, "")) for name in job.deck.word_fields)
+    return next((w for w in words if w), job.word)
 
 
 def missing_audio(job: Job) -> list[str]:

@@ -141,7 +141,7 @@ def test_duplicate_question_escapes_html():
 
     text = format_duplicates("el <gato>", [Match("el gato", "cat & co"), Match("gatos", "")])
     assert text == (
-        "⚠️ Already in Anki:\n• <b>el gato</b> — cat &amp; co\n• <b>gatos</b>\n\n"
+        "⚠️ Already in Anki:\n1. <b>el gato</b> — cat &amp; co\n2. <b>gatos</b>\n\n"
         "Add <b>el &lt;gato&gt;</b> anyway?"
     )
     assert "Anki already has a note" in format_duplicates("gato", [])

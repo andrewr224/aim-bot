@@ -16,7 +16,7 @@ from . import audio as au
 from . import dictionary
 from .languages import LANGUAGES
 from .parser import Entry
-from .pipeline import picture_token, pictures_exhausted
+from .pipeline import card_word, picture_token, pictures_exhausted
 from .store import Deck, Job
 from .topics import topic_name
 
@@ -47,6 +47,8 @@ def selected_numbers(job: Job) -> set[int]:
 
 
 def picture_name(job: Job, choice: dict) -> str:
+    if "card" in choice:
+        return f"card {choice['card'] + 1}"
     if choice.get("own"):
         return "your picture"
     return f"{choice['n']}" if choice["batch"] == job.image_batch else f"{choice['n']} (earlier batch)"
@@ -80,13 +82,46 @@ def picture_rows(job: Job, *, more: bool) -> list[list[Button]]:
             "✓ Yours" if c.get("own") else f"✓ {c['n']} (earlier)",
             callback_data=f"unpick:{job.id}:{picture_token(c)}",
         )
-        for c in job.picture_choice if c.get("own") or c["batch"] != job.image_batch
+        for c in job.picture_choice if "card" not in c and (c.get("own") or c["batch"] != job.image_batch)
     ]
+    kept = {c.get("card") for c in job.picture_choice}
+    card = [
+        Button(tick(f"Card {n + 1}", n in kept), callback_data=f"cardpic:{job.id}:{n}")
+        for n in range(len(job.card.get("pictures", [])))
+    ]
+    card_rows = [card[i:i + CARD_PER_ROW] for i in range(0, len(card), CARD_PER_ROW)]
     actions = [Button("🔍 Search", callback_data=f"search:{job.id}")]
     if more:
         actions.insert(0, Button("🔄 More", callback_data=f"more:{job.id}"))
     actions.append(Button("📎 My own", callback_data=f"own:{job.id}"))
-    return [r for r in (row, others, actions) if r]
+    return [r for r in (*card_rows, row, others, actions) if r]
+
+
+# --- a card being updated (PLAN.md §28) ---
+
+CARD_PER_ROW = 4
+
+
+def shrink_lines(job: Job) -> list[str]:
+    """The card's pictures that are replaced by smaller copies."""
+    kept = {c.get("card") for c in job.picture_choice}
+    return [
+        f"🗜 Card {n + 1}: {p['kb']} → {p['small_kb']} KB"
+        for n, p in enumerate(job.card.get("pictures", [])) if "small" in p and n in kept
+    ]
+
+
+def card_sound_line(job: Job) -> str:
+    kept = [str(n) for n, s in enumerate(job.card["sounds"], start=1) if s["keep"]]
+    return f"🔊 <b>On the card</b>: {'✓ ' + ', '.join(kept) if kept else 'will be removed'}"
+
+
+def card_sound_rows(job: Job) -> list[list[Button]]:
+    buttons = [
+        Button(tick(f"🔊 Card {n + 1}", s["keep"]), callback_data=f"cardsnd:{job.id}:{n}")
+        for n, s in enumerate(job.card.get("sounds", []))
+    ]
+    return [buttons[i:i + CARD_PER_ROW] for i in range(0, len(buttons), CARD_PER_ROW)]
 
 
 MAX_BASE_FORM = 24  # characters on its button
@@ -96,10 +131,10 @@ def add_rows(job: Job) -> list[list[Button]]:
     """The end of every choice message: ✏️ Edit, with the base form if there is one
     (PLAN.md §23, §26); then ✅ Add, the one approval, and ✖️ Cancel."""
     edit = [Button("✏️ Edit", callback_data=f"edit:{job.id}")]
-    if job.base_form:
+    if job.base_form and not job.card:
         edit.append(Button(f"→ {shorten(job.base_form, MAX_BASE_FORM)}", callback_data=f"base:{job.id}"))
     return [edit, [
-        Button("✅ Add", callback_data=f"add:{job.id}"),
+        Button("✅ Save" if job.card else "✅ Add", callback_data=f"add:{job.id}"),
         Button("✖️ Cancel", callback_data=f"no:{job.id}"),
     ]]
 
@@ -253,13 +288,14 @@ def translation_rows(job: Job) -> list[list[Button]]:
     if not job.translations:
         return [[Button("🌐 More translations", callback_data=f"trmore:{job.id}")]]
     options = job.translations["options"]
-    if len(options) < 2:  # asked, and nothing else was found
+    more = [[Button("🌐 More translations", callback_data=f"trmore:{job.id}")]] if job.translations.get("more") else []
+    if len(options) < 2 and not job.card:  # asked, and nothing else was found
         return []
     buttons = [
         Button(tick(shorten(o["text"], TRANSLATION_LENGTH), i in job.translations["ticked"]), callback_data=f"tr:{job.id}:{i}")
         for i, o in enumerate(options)
     ]
-    return [buttons[i:i + TRANSLATIONS_PER_ROW] for i in range(0, len(buttons), TRANSLATIONS_PER_ROW)]
+    return [buttons[i:i + TRANSLATIONS_PER_ROW] for i in range(0, len(buttons), TRANSLATIONS_PER_ROW)] + more
 
 
 # --- the choice message ---
@@ -281,24 +317,28 @@ def choice_message(job: Job, waiting: int = 0) -> tuple[str, InlineKeyboardMarku
     deck = job.deck
     translation = job.translation if deck.has("translation") else None
     text = format_entry(job.entry, translation, job.translation_source)
+    if job.card:
+        text = f"✏️ Updating the card <b>{html.escape(card_word(job))}</b>\n" + text
     if job.entry.comment and deck.has("comment"):
         text += f"\n💬 {html.escape(shorten(job.entry.comment, COMMENT_LENGTH))}"
     for warning in job.warnings:
         text += f"\n⚠️ {html.escape(warning)}"
-    if job.audio:
-        text += "\n\n" + "\n".join(audio_line(job, i) for i in range(len(job.audio)))
-    rows = audio_rows(job)
+    lines = [card_sound_line(job)] if job.card.get("sounds") else []
+    lines += [audio_line(job, i) for i in range(len(job.audio))]
+    if lines:
+        text += "\n\n" + "\n".join(lines)
+    rows = card_sound_rows(job) + audio_rows(job)
     if job.meanings:
         text += "\n\n" + meanings_text(job)
         rows += meaning_rows(job)
     if deck.has("picture"):
-        text += "\n\n" + picture_line(job)
+        text += "\n\n" + "\n".join([picture_line(job), *shrink_lines(job)])
         if not job.image_candidates:
             text += "\nNo pictures to show."
         if job.image_query:
             text += f"\nSearched: <i>{html.escape(job.image_query)}</i>"
         rows += picture_rows(job, more=not pictures_exhausted(job))
-    if translation:
+    if translation or job.translations:
         if len(job.translations.get("options", [])) > 1:
             text += "\n\n" + translations_text(job)
         rows += translation_rows(job)

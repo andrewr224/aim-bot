@@ -62,9 +62,11 @@ from .pipeline import (
     ALREADY_HANDLED,
     MAX_PICTURES,
     TOO_MANY_PICTURES,
+    CardChanged,
     DuplicateFound,
     Match,
     Pipeline,
+    card_word,
     describe,
     format_summary,
     format_waiting,
@@ -118,9 +120,16 @@ STATE_LABELS = {
 }
 
 
-def duplicate_keyboard(job_id: int) -> InlineKeyboardMarkup:
+def duplicate_keyboard(job_id: int, matches: list[Match] = ()) -> InlineKeyboardMarkup:
+    """Add anyway / Cancel, below an ✏️ button per card that can be updated (PLAN.md §28)."""
+    updates = [
+        InlineKeyboardButton(
+            "✏️ Update card" if len(matches) == 1 else f"✏️ Update {n}", callback_data=f"dup_upd:{job_id}:{m.note_id}"
+        )
+        for n, m in enumerate(matches, start=1) if m.note_id is not None
+    ]
     return InlineKeyboardMarkup(
-        [[
+        [updates[i:i + 3] for i in range(0, len(updates), 3)] + [[
             InlineKeyboardButton("Add anyway", callback_data=f"dup_yes:{job_id}"),
             InlineKeyboardButton("Cancel", callback_data=f"dup_no:{job_id}"),
         ]]
@@ -131,12 +140,13 @@ def format_duplicates(word: str, matches: list[Match]) -> str:
     if not matches:
         return f"⚠️ Anki already has a note for <b>{html.escape(word)}</b>.\nAdd it anyway?"
     lines = ["⚠️ Already in Anki:"]
-    for m in matches:
-        line = f"• <b>{html.escape(m.word)}</b>"
+    for n, m in enumerate(matches, start=1):
+        line = f"{f'{n}.' if len(matches) > 1 else '•'} <b>{html.escape(m.word)}</b>"
         if m.translation:
             line += f" — {html.escape(m.translation)}"
         lines.append(line)
-    lines.append(f"\nAdd <b>{html.escape(word)}</b> anyway?")
+    update = "Update the card, or add" if any(m.note_id is not None for m in matches) else "Add"
+    lines.append(f"\n{update} <b>{html.escape(word)}</b> anyway?")
     return "\n".join(lines)
 
 
@@ -662,7 +672,7 @@ async def present(bot: Bot, pipeline: Pipeline, job: Job) -> None:
         if not await say(
             bot, pipeline,
             job, format_duplicates(job.word, matches),
-            parse_mode="HTML", reply_markup=duplicate_keyboard(job.id),
+            parse_mode="HTML", reply_markup=duplicate_keyboard(job.id, matches),
         ):
             # Ask again on the next retry rather than wait for an answer to nothing.
             pipeline.store.transition(job.id, State.CONFIRM_DUPLICATE, State.ENRICHED)
@@ -722,6 +732,8 @@ async def after_choice(bot: Bot, pipeline: Pipeline, job: Job) -> None:
 async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
     """The first messages for an ENRICHED job: an audio album per term, the
     picture album, then the choice message. The job then waits in AWAITING_CHOICE."""
+    if job.card:
+        pipeline.store.add_messages(job.id, await send_card_media(bot, pipeline, job))
     terms = [dict(term) for term in job.audio]
     for index, term in enumerate(terms):
         if term["batches"]:
@@ -754,6 +766,47 @@ async def send_picker(bot: Bot, pipeline: Pipeline, job: Job) -> None:
         job.id, State.ENRICHED, State.AWAITING_CHOICE,
         picker_message_id=picker.message_id, audio=terms, image_candidates=candidates, warnings=warnings,
     )
+
+
+ALBUM_SIZE = 10  # Telegram's limit
+
+
+async def send_card_media(bot: Bot, pipeline: Pipeline, job: Job) -> list[int]:
+    """What the card being updated has now, numbered like its buttons. An animation is
+    shown as a still, since an album does not take GIFs. Returns the message ids."""
+    folder = pipeline.media_dir(job.id)
+    recordings = [
+        InputMediaAudio(
+            (folder / s["file"]).read_bytes(), caption=f"Card {n}", title=job.word, performer="On the card",
+            filename=s["file"],
+        )
+        for n, s in enumerate(job.card["sounds"], start=1)
+    ]
+    photos = [
+        InputMediaPhoto((folder / p["file"]).read_bytes(), caption=f"Card {n}")
+        for n, p in enumerate(job.card["pictures"], start=1)
+    ]
+    ids: list[int] = []
+    for items in (recordings, photos):
+        for start in range(0, len(items), ALBUM_SIZE):
+            album = items[start:start + ALBUM_SIZE]
+            try:
+                if len(album) > 1:
+                    ids += [m.message_id for m in await bot.send_media_group(job.chat_id, album, **place(job))]
+                elif items is photos:
+                    message = await bot.send_photo(job.chat_id, album[0].media, caption=album[0].caption, **place(job))
+                    ids.append(message.message_id)
+                else:
+                    message = await bot.send_audio(
+                        job.chat_id, album[0].media, caption=album[0].caption, title=job.word, performer="On the card",
+                        **place(job),
+                    )
+                    ids.append(message.message_id)
+            except BadRequest as exc:
+                if quote_refused(exc):
+                    raise
+                log.warning("job %s: Telegram refused the card's media: %s", job.id, exc)
+    return ids
 
 
 async def send_album(bot: Bot, job: Job, candidates: list[dict], data: list[bytes]) -> list[int]:
@@ -1117,7 +1170,7 @@ async def on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         file = await context.bot.get_file(attached.file_id)
         data = bytes(await file.download_as_bytearray())
-        chosen = await pipeline.select_own(job, data)
+        chosen = await pipeline.select_own(job, data, is_gif=bool(message.animation))
     except TelegramError as exc:
         log.warning("job %s: could not download the user's file: %s", job.id, exc)
         await message.reply_text("⚠️ I could not download that file from Telegram. Try again.")
@@ -1360,7 +1413,7 @@ async def on_more_translations(update: Update, context: ContextTypes.DEFAULT_TYP
     query, pipeline, job = await edit_tap(update, context)
     if job is None:
         return
-    if job.translations or not job.translation:  # a second tap
+    if (job.translations and not job.translations.get("more")) or not (job.translation or job.translations):  # a second tap
         await best_effort(query.answer(), "answer the tap")
         await refresh_choice(query, pipeline, job)
         return
@@ -1385,10 +1438,10 @@ async def on_translation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if job is None:
         return
     index = int(query.data.split(":")[2])
-    if job.translations.get("ticked") == [index]:
+    updated = pipeline.tick_translation(job, index)
+    if updated is None and job.translations.get("ticked") == [index]:
         await best_effort(query.answer("Tick another one first: the card needs a translation."), "answer the tap")
         return
-    updated = pipeline.tick_translation(job, index)
     await best_effort(query.answer(), "answer the tap")
     await refresh_choice(query, pipeline, updated or job)
 
@@ -1463,6 +1516,11 @@ async def on_edit_reply(bot: Bot, pipeline: Pipeline, job: Job, message: Message
         return
     if entry.word == job.word:
         await change_details(bot, pipeline, job, entry)
+    elif job.card:
+        await message.reply_text(
+            f"This updates the card for {card_word(job)}; its word can only be changed in Anki. "
+            f"Keep {job.word} at the start, or tap Cancel and send the other word."
+        )
     else:
         await change_word(bot, pipeline, job, message.text)
 
@@ -1614,9 +1672,20 @@ async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: 
         job = pipeline.store.get(job_id)
         if not await say(
             bot, pipeline, job, format_duplicates(job.word, exc.matches),
-            parse_mode="HTML", reply_markup=duplicate_keyboard(job.id),
+            parse_mode="HTML", reply_markup=duplicate_keyboard(job.id, exc.matches),
         ):
             # Ask again on the next retry rather than wait for an answer to nothing.
+            pipeline.store.transition(job_id, State.CONFIRM_DUPLICATE_READY, State.READY)
+        return True
+    except CardChanged:
+        job = pipeline.store.get(job_id)
+        if not await say(
+            bot, pipeline, job, CARD_CHANGED.format(word=job.word),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🔄 Load it again", callback_data=f"dup_upd:{job.id}:{job.card['note_id']}"),
+                InlineKeyboardButton("Cancel", callback_data=f"dup_no:{job.id}"),
+            ]]),
+        ):
             pipeline.store.transition(job_id, State.CONFIRM_DUPLICATE_READY, State.READY)
         return True
     except AnkiUnavailable:
@@ -1628,11 +1697,84 @@ async def add_job(bot: Bot, pipeline: Pipeline, job_id: int, *, tell_if_closed: 
         log.warning("job %s: not added: %s", job_id, exc)
         job = pipeline.store.get(job_id)
         await clear_messages(bot, pipeline, job)
-        await show_status(bot, pipeline, job, f"⚠️ {job.word}: the note was not added: {exc}")
+        await show_status(bot, pipeline, job, f"⚠️ {job.word}: the {'card was not updated' if job.card else 'note was not added'}: {exc}")
         return True
     if job is not None:
-        await show_status(bot, pipeline, job, format_summary(job))
+        undo = {"reply_markup": undo_keyboard(job.id)} if job.card.get("written") else {}
+        await show_status(bot, pipeline, job, format_summary(job), **undo)
     return True
+
+
+# --- updating a card (PLAN.md §28) ---
+
+CARD_CHANGED = "⚠️ The card for {word} was changed in Anki after you chose, so I have not saved over it."
+
+
+def undo_keyboard(job_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Undo", callback_data=f"undo:{job_id}")]])
+
+
+async def on_update_card(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """✏️ Update card, under the duplicate question: load the card and show its choice."""
+    query = update.callback_query
+    _, job_id, note_id = query.data.split(":")
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job = pipeline.store.get(int(job_id))
+    if job is None or job.state not in (State.CONFIRM_DUPLICATE, State.CONFIRM_DUPLICATE_READY):
+        await already_handled(query)
+        return
+    if job.id in pipeline.busy:
+        await best_effort(query.answer(BUSY), "answer a tap")
+        return
+    await best_effort(query.answer("Loading the card…"), "answer the tap")
+    pipeline.busy.add(job.id)
+    problem = None
+    try:
+        loaded = await pipeline.load_card(job, int(note_id))
+    except AnkiUnavailable:
+        problem = "Open Anki first, then tap Update again."
+    except AnkiError as exc:
+        problem = f"I could not load the card: {exc}."
+    except Exception as exc:
+        log.exception("job %s: could not load note %s", job.id, note_id)
+        problem = f"I could not load the card: {describe(exc)}."
+    finally:
+        pipeline.busy.discard(job.id)
+    if problem:
+        await say(context.bot, pipeline, job, f"⚠️ {problem}")
+        return
+    if loaded is None:  # answered or cancelled meanwhile
+        pipeline.remove_media_if_done(job.id)
+        return
+    await clear_messages(context.bot, pipeline, loaded)  # the question, and any "Open Anki first"
+    await advance(context.bot, pipeline, job.chat_id, job.thread_id)
+
+
+async def on_card_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A tap on a picture or recording the card already has: keep it or take it off."""
+    query, pipeline, job = await edit_tap(update, context)
+    if job is None:
+        return
+    action, _, number = query.data.split(":")
+    toggle = pipeline.toggle_card_picture if action == "cardpic" else pipeline.toggle_card_sound
+    problem = toggle(job, int(number))
+    await best_effort(query.answer(problem), "answer the tap")
+    if problem is None:
+        await refresh_choice(query, pipeline, pipeline.store.get(job.id))
+
+
+async def on_undo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """↩️ Undo, under ✅ Updated."""
+    query = update.callback_query
+    pipeline: Pipeline = context.bot_data["pipeline"]
+    job_id = int(query.data.split(":")[1])
+    problem = await pipeline.undo_update(job_id)
+    if problem:
+        await best_effort(query.answer(problem, show_alert=True), "answer the tap")
+        return
+    await best_effort(query.answer("Undone"), "answer the tap")
+    word = card_word(pipeline.store.get(job_id))
+    await best_effort(query.edit_message_text(f"↩️ Undone: {word} is as it was before"), "show the undo")
 
 
 async def retry_ready(context: ContextTypes.DEFAULT_TYPE) -> tuple[int, bool]:
@@ -1893,6 +2035,9 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CallbackQueryHandler(on_base_form, pattern=r"^base:\d+$"))
     app.add_handler(CallbackQueryHandler(on_speaker_button, pattern=r"^spk:[pbr]:\d+$"))
     app.add_handler(CallbackQueryHandler(on_setup, pattern=r"^set:"))
+    app.add_handler(CallbackQueryHandler(on_update_card, pattern=r"^dup_upd:\d+:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_card_media, pattern=r"^card(pic|snd):\d+:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_undo, pattern=r"^undo:\d+$"))
     app.add_handler(CallbackQueryHandler(on_noop, pattern=r"^noop$"))
     app.add_handler(CallbackQueryHandler(on_duplicate, pattern=r"^dup_(yes|no):\d+$"))
     app.add_error_handler(on_error)

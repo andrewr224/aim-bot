@@ -40,12 +40,16 @@ def added(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def fake_prepare(monkeypatch):
-    async def prepare(data, max_side, keep_max_kb):
+    asked = []
+
+    async def prepare(data, max_side, keep_max_kb, *, is_gif):
+        asked.append(is_gif)
         if b"bad" in data:
             raise media.MediaError("I could not read that file as a GIF or video.")
         return b"webp:" + data, "webp"
 
     monkeypatch.setattr(media, "prepare", prepare)
+    return asked
 
 
 def context(p, **fail):
@@ -76,12 +80,13 @@ def word(p, text, message_id, picker_id):
 @pytest.mark.parametrize("kind, mime", [
     ("animation", None), ("video", None), ("photo", None), ("document", "image/gif"),
 ])
-async def test_file_for_the_only_waiting_word(real_pipeline, added, kind, mime):  # noqa: F811
+async def test_file_for_the_only_waiting_word(real_pipeline, added, fake_prepare, kind, mime):  # noqa: F811
     p, sent = real_pipeline, []
     job = word(p, "correr = to run", 10, 50)
     ctx = context(p)
     await on_file(message(sent, kind, mime=mime), ctx)
     after = p.store.get(job.id)
+    assert fake_prepare == [kind == "animation"]
     # Selected, not added: ✅ Add approves it (PLAN.md §18.2).
     assert (after.state, added, sent) == (State.AWAITING_CHOICE, [], [])
     name = after.picture_choice[0]["file"]
@@ -238,7 +243,7 @@ async def test_cancel_during_the_conversion_wins(real_pipeline, added, monkeypat
     p, sent = real_pipeline, []
     job = word(p, "correr = to run", 10, 50)
 
-    async def prepare(*args):
+    async def prepare(*args, **kwargs):
         p.store.update(job.id, state=State.CANCELLED)
         p.remove_media(job.id)
         return b"x", "webp"

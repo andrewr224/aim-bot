@@ -39,7 +39,8 @@ it in one tap.
 Once a word is added or cancelled, its recordings, pictures and buttons are
 deleted, and one line stays: `✅ Added: gato → cat`.
 
-If the word is already in the deck, it asks **Add anyway** / **Cancel** first.
+If the word is already in the deck, it asks first: **✏️ Update card**, **Add
+anyway** or **Cancel** (see below for updating).
 If Anki is closed, the line says `⏳ … waiting for Anki`, and the note is added
 within a minute of Anki opening.
 
@@ -131,8 +132,26 @@ example from Telegram's GIF search. It joins the selected pictures; tap its
 that topic; to be sure, reply to the word, or tap its **📎 My own** button
 first. From an album, only the first item is used.
 
-GIFs and videos become a small animated picture without sound: the first 6
-seconds, at most 320 px. Files can be up to 20 MB, and stickers do not work.
+GIFs and videos become a small animated picture without sound, at most 320 px.
+A GIF keeps its whole length; of a video, only the first 6 seconds are used. Files can be up to 20 MB, and stickers do not work.
+
+## Updating a card
+
+Send a word that is already in the deck and tap **✏️ Update card**. Anki must be
+open. The bot shows the card's own pictures and recordings (**Card 1**, …) next
+to the new ones, and everything starts as the card has it. Change what you want,
+then tap **✅ Save**:
+
+- Untick a picture or recording to take it off the card. Its file stays in Anki;
+  **Tools → Check Media** there finds unused ones.
+- With one recording on the card, ticking a new one replaces it.
+- A comment is added below the one the card has.
+- A picture well over the usual size (90 KB, or 600 KB if it moves) is replaced
+  by a smaller copy, marked 🗜. An animation keeps its whole length.
+
+The word itself, definitions, tags and the review history do not change. **↩️
+Undo** under the ✅ line puts the card back, unless you edited it in Anki since.
+Only cards of the deck's note type can be updated.
 
 ## Commands
 

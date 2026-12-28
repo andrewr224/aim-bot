@@ -117,6 +117,15 @@ class AnkiClient:
         }
         return await self.invoke("addNote", note=note)
 
+    async def retrieve_media_file(self, filename: str) -> bytes | None:
+        """A file of Anki's media folder, or None if there is no such file."""
+        data = await self.invoke("retrieveMediaFile", filename=filename)
+        return base64.b64decode(data) if data else None
+
+    async def update_note_fields(self, note_id: int, fields: dict[str, str]) -> None:
+        """Replace these fields; the others, the tags and the review history stay."""
+        await self.invoke("updateNoteFields", note={"id": note_id, "fields": fields})
+
     async def delete_notes(self, note_ids: list[int]) -> None:
         await self.invoke("deleteNotes", notes=note_ids)
 

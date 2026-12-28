@@ -27,7 +27,7 @@ def clip(path, seconds=2, size="480x360", source="testsrc2", sound=False) -> byt
 
 
 def gif(frames=4) -> bytes:
-    images = [Image.new("RGB", (100, 60), (i * 60, 0, 0)) for i in range(frames)]
+    images = [Image.new("RGB", (100, 60), (i * 60 % 256, i, 0)) for i in range(frames)]
     buf = io.BytesIO()
     images[0].save(buf, "GIF", save_all=True, append_images=images[1:], duration=200)
     return buf.getvalue()
@@ -58,6 +58,15 @@ async def test_long_video_is_cut(tmp_path):
 
 
 @needs_ffmpeg
+async def test_long_gif_is_not_cut(tmp_path):
+    # Telegram sends a GIF as a video; a real .gif file is recognised by itself.
+    data, _ = await prepare(clip(tmp_path / "a.mp4", seconds=9, size="160x120"), 480, 60, is_gif=True)
+    assert 8500 <= info(data)[-1] <= 9500
+    data, _ = await prepare(gif(frames=45), 480, 60)
+    assert 8500 <= info(data)[-1] <= 9500
+
+
+@needs_ffmpeg
 async def test_gif_keeps_moving_and_is_not_enlarged():
     data, ext = await prepare(gif(), 480, 60)
     fmt, size, frames, _, _ = info(data)
@@ -83,13 +92,19 @@ async def test_second_attempt_and_size_limit(monkeypatch):
     sizes = {12: media.TARGET_BYTES + 1, 8: 1000}
     tried = []
 
-    async def fake(source, target, fps, quality):
+    async def fake(source, target, fps, quality, seconds):
         tried.append(fps)
         return b"x" * sizes[fps]
 
     monkeypatch.setattr(media, "_convert", fake)
     assert len(await to_webp(b"v")) == 1000 and tried == [12, 8]
-    sizes.update({12: media.MAX_BYTES + 2, 8: media.MAX_BYTES + 1})
+    tried.clear()
+    sizes.update({12: media.MAX_BYTES + 2, 8: media.MAX_BYTES - 1})
+    assert len(await to_webp(b"v")) == media.MAX_BYTES - 1 and tried == [12, 8]
+    tried.clear()
+    sizes.update({8: media.MAX_BYTES + 1, 6: 1000})
+    assert len(await to_webp(b"v")) == 1000 and tried == [12, 8, 6]
+    sizes[6] = media.MAX_BYTES + 1
     with pytest.raises(MediaError, match="too big"):
         await to_webp(b"v")
 

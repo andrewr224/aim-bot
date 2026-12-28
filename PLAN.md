@@ -466,7 +466,7 @@ Telegram delivers GIFs as silent MP4 files, which Anki does not play reliably in
 
 - **Check first, before writing the code:** put one animated WebP in a test card and look at it in Anki desktop and in AnkiDroid (the user reviews on Android). If it does not play, use GIF files instead (larger).
 - Convert with `ffmpeg` (added to the `Containerfile`; **VERIFY** that its build can write animated WebP, and how much it adds to the image size).
-  - No sound, endless loop, only the first 6 s, 12 frames per second, longest side 320 px.
+  - No sound, endless loop, only the first 6 s of a video (from milestone 29, a GIF is never cut), 12 frames per second, longest side 320 px.
   - Aim for at most 400 KB. If it is larger, retry once with lower quality and 8 frames per second, then accept the result up to 1 MB. Above that, refuse it as too big.
   - These numbers are starting points, to be tuned on real GIFs.
   - Run it as a subprocess with an argument list (no shell), a 30 s timeout, and local files only.
@@ -1070,7 +1070,7 @@ So the context should be a definition rather than a part of speech, and the answ
 
 ## 25. Ideas for later versions
 
-- **Updating cards already in Anki:** for example adding missing audio or pictures, or replacing a picture. Wanted, details not discussed yet.
+- **Finding incomplete cards:** a command that queues the words of cards without audio or pictures, to update them one by one (§28).
 - **Definitions for Spanish and Portuguese:** Wiktionary through the same service explains these words in English, which mostly repeats the translation. For definitions in the language itself, rae-api.com (unofficial; 100 requests a day, 5,000 with a free key) works for Spanish words, but it had neither phrase tried. Dicionário Aberto works for Portuguese but is dated (no `geladeira`). An AI model could pick the meaning and simplify the wording, for a small cost.
 
 ## 26. Editing the whole line (milestone 27)
@@ -1101,3 +1101,21 @@ Discussed 2026-12-28, for a word with several translations (§24). The pictures 
     - In the note, one `<img>` after another: side by side if they fit, else below each other.
 
     Telegram test: `banco`, tick a picture, **🔍 Search** `bench`, tick another, untick and tick again, add one of your own, then **Add**. Check the card on the computer and in AnkiDroid.
+
+## 28. Updating a card (milestone 29)
+
+Discussed 2026-12-28. Until now the bot only added notes.
+
+29. **Update card** (done 2026-12-28).
+    - **Start:** the duplicate question gets **✏️ Update card**, or one button per card found. Exact matches come before phrases that contain the word. Only cards with the deck's note type.
+    - **Everything starts as the card has it.** Its pictures and recordings are read from Anki (`retrieveMediaFile`), shown first as **Card 1**, … and ticked. No Forvo recording is ticked, and the new translation is offered unticked. A card without a translation (453 of 2,752 in `Spanish` have only pictures) stays without one unless the user ticks or types it.
+    - **Edits are piece by piece** (`card.py`), because old cards have pictures in `Translation` and audio in `Word`. Only the ticked-off tag, the first line of the translation, or the added file changes; other text and formatting stay. A comment is added as a new line. Definitions and the word are not changed.
+    - **Shrinking:** a kept picture is replaced by a smaller copy only above 1.5 times the size aimed at, since that size is not a hard limit: 90 KB for a still (60), 600 KB for an animation (400). An animation keeps its whole length.
+    - **Is WebP safe for a GIF?** Checked 2026-12-28 on copies of 30 GIFs from the collection: all 29 that move converted, to about a tenth of the size, with transparency kept. What changes is the size (320 px) and the frame rate (12 per second at most). A conversion that fails, or is not smaller, leaves the original on the card. The original file always stays in Anki's media folder.
+    - **New GIFs are not cut either** (asked for on 2026-12-28); only videos are, at 6 s. A clip still over 1 MB after both attempts gets a last one at 6 frames per second and quality 20 before it is refused.
+    - **Saving** (`updateNoteFields`) keeps tags and review history. If the card changed in Anki after it was loaded, the bot asks to load it again rather than overwrite it. It reads the note back, because an open editor in Anki can undo the write. With Anki closed the update waits, like a new note.
+    - **↩️ Undo** under `✅ Updated` restores the old fields, kept in the job (`card_json`), unless the card was edited since.
+    - Files are never deleted from Anki; other cards may use them.
+    - A web picture, or a file that is missing, is left alone with a warning.
+
+    Telegram test: a card with one picture (add a second), one with a big GIF, a picture-only card, one with several recordings, a phrase that has several matches, **Undo**, and an edit in Anki between loading and saving.

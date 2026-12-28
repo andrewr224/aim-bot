@@ -46,7 +46,7 @@ UNFINISHED = (
 # Job attributes stored as JSON text in a column named <attribute>_json.
 JSON_FIELDS = (
     "terms", "audio_files", "image_candidates", "warnings", "image_paging", "seen_urls", "audio",
-    "picture_choice", "message_ids", "meanings", "translations",
+    "picture_choice", "message_ids", "meanings", "translations", "card",
 )
 
 SCHEMA = """
@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     meanings_json         TEXT NOT NULL DEFAULT '{}',
     base_form             TEXT,
     translations_json     TEXT NOT NULL DEFAULT '{}',
+    card_json             TEXT NOT NULL DEFAULT '{}',
     state                 TEXT NOT NULL,
     error                 TEXT,
     created_at            TEXT NOT NULL,
@@ -146,6 +147,8 @@ ADDED_COLUMNS = {
     "base_form": "TEXT",
     # PLAN.md §24
     "translations_json": "TEXT NOT NULL DEFAULT '{}'",
+    # PLAN.md §28
+    "card_json": "TEXT NOT NULL DEFAULT '{}'",
 }
 
 
@@ -190,6 +193,7 @@ class Job:
     warnings: list[str]  # shown in the choice message, e.g. a failed image provider
     # The selected pictures in the order they were ticked (PLAN.md §27): {"batch", "n", "file"}
     # for a candidate, {"own": True, "file"} for the user's own. The files are ready to add.
+    # {"card": n, "file"} is the n-th picture already on the card being updated (§28).
     picture_choice: list[dict[str, Any]]
     message_ids: list[int]  # every message the bot sent for the job, deleted once it is done
     # "⏳ … waiting for Anki", edited once the note is added; in AWAITING_DECK, the question.
@@ -205,6 +209,8 @@ class Job:
     # 🌐 More translations: {"options": [{"text", "source", "pos", "meaning"}, …], "ticked": [0]},
     # the first being the translation from before. {} = not asked for. ``translation`` has the ticked ones.
     translations: dict[str, Any]
+    # ✏️ Update card: the card this job changes, see Pipeline.load_card. {} = the job adds a note.
+    card: dict[str, Any]
     state: State
     error: str | None
     created_at: str
